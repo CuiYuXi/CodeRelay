@@ -1,0 +1,26 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "./packages/shared"
+    },
+    {
+      "path": "./packages/bridge-core"
+    },
+    {
+      "path": "./packages/codex-adapter"
+    },
+    {
+      "path": "./packages/channel-telegram"
+    },
+    {
+      "path": "./packages/channel-discord"
+    },
+    {
+      "path": "./packages/channel-feishu"
+    },
+    {
+      "path": "./apps/im-bridge-server"
+    }
+  ]
+}

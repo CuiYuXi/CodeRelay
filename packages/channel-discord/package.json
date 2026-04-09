@@ -1,0 +1,14 @@
+{
+  "name": "@coderelay/channel-discord",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@coderelay/bridge-core": "0.1.0",
+    "discord.js": "^14.26.2"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@coderelay/im-bridge-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@coderelay/bridge-core": "0.1.0",
+    "@coderelay/channel-discord": "0.1.0",
+    "@coderelay/channel-feishu": "0.1.0",
+    "@coderelay/channel-telegram": "0.1.0",
+    "@coderelay/codex-adapter": "0.1.0",
+    "dotenv": "^17.4.1"
+  }
+}
