@@ -220,6 +220,22 @@ npm run dev
 - bot 登录成功
 - slash commands 已注册到指定 guild
 
+## 启动说明
+
+- CodeRelay 现在会先绑定本地 HTTP 端口，再启动各个 channel adapter。如果配置端口已经被占用，进程会在第二个 Discord bot 实例开始处理交互之前就退出。
+- Discord 登录和 slash command 注册现在会对 `ECONNRESET` 一类瞬时网络错误做少量自动重试。
+- bridge runtime 现在会维护轻量的 session 进度元数据，便于后续客户端更稳定地展示最近的 agent 输出和等待审批状态。
+
+## 故障排查
+
+如果 Discord 里出现 `Unknown interaction` 或 `Interaction has already been acknowledged`，最常见的原因是同一个 bot 同时被多个本地 CodeRelay 进程连接了。
+
+建议检查：
+
+- 同一个 Discord bot 同时只保留一个本地 CodeRelay 实例
+- 如果配置端口已经被占用，先停掉旧进程，再启动新进程
+- 在 macOS 上，可以用 `lsof -nP -iTCP:4318 -sTCP:LISTEN` 查占用进程，再用 `kill <PID>` 停掉它
+
 ## 当前支持的 Discord 命令
 
 - `/coderelay help`

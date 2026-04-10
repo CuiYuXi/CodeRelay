@@ -10,6 +10,8 @@ import {
   formatDiscordRecentHistory,
   formatDiscordThreadList,
   formatDiscordThreadSummary,
+  isIgnorableDiscordInteractionError,
+  isRetriableDiscordStartupError,
   resolveDiscordThreadSelection,
   truncateDiscordText
 } from "./index.js";
@@ -193,4 +195,26 @@ test("discord helper functions format approval policy text", () => {
   assert.equal(zh.includes("当前审批策略："), true);
   assert.equal(zh.includes("`never`"), true);
   assert.equal(zh.includes("Codex 将尽量不经过审批直接执行"), true);
+});
+
+test("discord helper functions detect retriable startup errors", () => {
+  const resetError = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+  const badRequestError = Object.assign(new Error("Missing Access"), { status: 403 });
+  const rateLimitError = Object.assign(new Error("Too Many Requests"), { status: 429 });
+
+  assert.equal(isRetriableDiscordStartupError(resetError), true);
+  assert.equal(isRetriableDiscordStartupError(rateLimitError), true);
+  assert.equal(isRetriableDiscordStartupError(badRequestError), false);
+});
+
+test("discord helper functions detect ignorable interaction errors", () => {
+  const unknownInteractionError = Object.assign(new Error("Unknown interaction"), { code: 10062 });
+  const acknowledgedError = Object.assign(new Error("Interaction has already been acknowledged."), {
+    code: 40060
+  });
+  const genericError = new Error("boom");
+
+  assert.equal(isIgnorableDiscordInteractionError(unknownInteractionError), true);
+  assert.equal(isIgnorableDiscordInteractionError(acknowledgedError), true);
+  assert.equal(isIgnorableDiscordInteractionError(genericError), false);
 });

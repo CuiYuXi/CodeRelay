@@ -21,6 +21,12 @@ export type ThreadHistoryEntry = {
   text: string;
 };
 
+export type SessionProgress = {
+  lastAgentOutputAt?: string;
+  recentAgentOutput: string;
+  waitingForApproval: boolean;
+};
+
 export type ApprovalDecision = "allow" | "deny";
 
 export type ApprovalRequest = {

@@ -207,6 +207,22 @@ On a healthy startup, you should see logs indicating:
 - the bot logged in successfully
 - slash commands were registered for your guild
 
+## Startup Notes
+
+- CodeRelay now binds the local HTTP port before starting channel adapters. If the configured port is already in use, the process exits before a second Discord bot instance can start handling interactions.
+- Discord login and slash command registration automatically retry a few transient network failures such as `ECONNRESET`.
+- The bridge runtime keeps lightweight per-session progress metadata so future clients can surface recent agent output and approval-wait state more cleanly.
+
+## Troubleshooting
+
+If Discord shows `Unknown interaction` or `Interaction has already been acknowledged`, the most common cause is that more than one local CodeRelay process is connected to the same bot at the same time.
+
+Recommended checks:
+
+- keep only one local CodeRelay instance running per Discord bot
+- if the configured port is already in use, stop the old process before starting a new one
+- on macOS, you can inspect the listening process with `lsof -nP -iTCP:4318 -sTCP:LISTEN` and stop it with `kill <PID>`
+
 ## Current Discord Commands
 
 - `/coderelay help`
@@ -257,6 +273,5 @@ Repository rules:
 ## License
 
 MIT. See [LICENSE](./LICENSE).
-
 
 

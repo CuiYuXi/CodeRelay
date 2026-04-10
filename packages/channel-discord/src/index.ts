@@ -29,6 +29,8 @@ import type { BridgeRuntime } from "@coderelay/bridge-core";
 
 export type DiscordUiLanguage = "en-US" | "zh-CN";
 
+const DISCORD_STARTUP_RETRY_DELAYS_MS = [0, 1_000, 3_000] as const;
+
 type BridgeRuntimePort = Pick<
   BridgeRuntime,
   | "getCurrentThread"
@@ -349,6 +351,71 @@ export function truncateDiscordTextWithFallback(text: string, emptyFallback: str
   return normalized.length <= 2000 ? normalized : `${normalized.slice(0, 1997)}...`;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export function isRetriableDiscordStartupError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
+  if (
+    code &&
+    [
+      "ECONNRESET",
+      "ECONNREFUSED",
+      "EAI_AGAIN",
+      "ENETDOWN",
+      "ENETUNREACH",
+      "ENOTFOUND",
+      "ETIMEDOUT",
+      "UND_ERR_CONNECT_TIMEOUT",
+      "UND_ERR_HEADERS_TIMEOUT",
+      "UND_ERR_SOCKET"
+    ].includes(code)
+  ) {
+    return true;
+  }
+
+  const status = "status" in error && typeof error.status === "number" ? error.status : undefined;
+  if (status && (status === 429 || status >= 500)) {
+    return true;
+  }
+
+  const message = error.message.toLowerCase();
+  return (
+    message.includes("econnreset") ||
+    message.includes("socket hang up") ||
+    message.includes("network error") ||
+    message.includes("fetch failed") ||
+    message.includes("connection reset")
+  );
+}
+
+export function isIgnorableDiscordInteractionError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  const numericCode =
+    "code" in error && typeof error.code === "number"
+      ? error.code
+      : "code" in error && typeof error.code === "string"
+        ? Number.parseInt(error.code, 10)
+        : Number.NaN;
+
+  if (numericCode === 10062 || numericCode === 40060) {
+    return true;
+  }
+
+  const message = error.message.toLowerCase();
+  return message.includes("unknown interaction") || message.includes("already been acknowledged");
+}
+
 export function formatDiscordThreadSummary(
   thread: ThreadSummary,
   language: DiscordUiLanguage = "en-US"
@@ -466,6 +533,14 @@ export function buildDiscordPolicyText(
     describeApprovalPolicy(policy, language),
     ...copy.policyHints
   ].join("\n");
+}
+
+function summarizeDiscordStartupError(error: unknown): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message.trim();
+  }
+
+  return String(error);
 }
 
 export function buildDiscordHandoffText(
@@ -658,12 +733,21 @@ async function safeReplyWithLanguage(
     flags: ["Ephemeral"] as const
   };
 
-  if (interaction.replied || interaction.deferred) {
-    await interaction.followUp(payload);
-    return;
-  }
+  try {
+    if (interaction.replied || interaction.deferred) {
+      await interaction.followUp(payload);
+      return;
+    }
 
-  await interaction.reply(payload);
+    await interaction.reply(payload);
+  } catch (error) {
+    if (isIgnorableDiscordInteractionError(error)) {
+      console.warn("[Discord] interaction reply skipped because the interaction was already consumed.");
+      return;
+    }
+
+    throw error;
+  }
 }
 
 export class DiscordChannelAdapter implements ChannelAdapter {
@@ -715,14 +799,8 @@ export class DiscordChannelAdapter implements ChannelAdapter {
       return;
     }
 
-    this.client.once(Events.ClientReady, async (client) => {
-      await this.registerCommands(client.application?.id ?? client.user.id);
-      console.log(`[Discord] logged in as ${client.user.tag}`);
-      if (this.deps.guildId) {
-        console.log(`[Discord] slash commands registered for guild ${this.deps.guildId}`);
-      } else {
-        console.log("[Discord] slash commands registered globally");
-      }
+    this.client.once(Events.ClientReady, (client) => {
+      void this.handleClientReady(client);
     });
 
     this.client.on(Events.InteractionCreate, async (interaction) => {
@@ -739,12 +817,95 @@ export class DiscordChannelAdapter implements ChannelAdapter {
         console.error("[Discord] interaction handling failed");
         console.error(error);
         if (interaction.isRepliable()) {
-          await safeReplyWithLanguage(interaction, this.copy.unexpectedInteractionError, this.language);
+          try {
+            await safeReplyWithLanguage(interaction, this.copy.unexpectedInteractionError, this.language);
+          } catch (replyError) {
+            console.error("[Discord] failed to send fallback interaction error");
+            console.error(replyError);
+          }
         }
       }
     });
 
-    await this.client.login(this.deps.botToken);
+    await this.loginWithRetry();
+  }
+
+  private async handleClientReady(client: Client<true>): Promise<void> {
+    console.log(`[Discord] logged in as ${client.user.tag}`);
+
+    try {
+      await this.registerCommandsWithRetry(client.application?.id ?? client.user.id);
+      if (this.deps.guildId) {
+        console.log(`[Discord] slash commands registered for guild ${this.deps.guildId}`);
+      } else {
+        console.log("[Discord] slash commands registered globally");
+      }
+    } catch (error) {
+      console.error("[Discord] slash command registration failed");
+      console.error(error);
+    }
+  }
+
+  private async loginWithRetry(): Promise<void> {
+    if (!this.deps.botToken) {
+      return;
+    }
+
+    let lastError: unknown;
+    for (let attempt = 0; attempt < DISCORD_STARTUP_RETRY_DELAYS_MS.length; attempt += 1) {
+      const delayMs = DISCORD_STARTUP_RETRY_DELAYS_MS[attempt];
+      if (delayMs > 0) {
+        await sleep(delayMs);
+      }
+
+      try {
+        await this.client.login(this.deps.botToken);
+        return;
+      } catch (error) {
+        lastError = error;
+        const shouldRetry =
+          attempt < DISCORD_STARTUP_RETRY_DELAYS_MS.length - 1 && isRetriableDiscordStartupError(error);
+        if (!shouldRetry) {
+          throw error;
+        }
+
+        const nextDelayMs = DISCORD_STARTUP_RETRY_DELAYS_MS[attempt + 1];
+        console.warn(
+          `[Discord] login attempt ${attempt + 1} failed: ${summarizeDiscordStartupError(error)}. Retrying in ${nextDelayMs}ms...`
+        );
+      }
+    }
+
+    throw lastError;
+  }
+
+  private async registerCommandsWithRetry(applicationId: string): Promise<void> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < DISCORD_STARTUP_RETRY_DELAYS_MS.length; attempt += 1) {
+      const delayMs = DISCORD_STARTUP_RETRY_DELAYS_MS[attempt];
+      if (delayMs > 0) {
+        await sleep(delayMs);
+      }
+
+      try {
+        await this.registerCommands(applicationId);
+        return;
+      } catch (error) {
+        lastError = error;
+        const shouldRetry =
+          attempt < DISCORD_STARTUP_RETRY_DELAYS_MS.length - 1 && isRetriableDiscordStartupError(error);
+        if (!shouldRetry) {
+          throw error;
+        }
+
+        const nextDelayMs = DISCORD_STARTUP_RETRY_DELAYS_MS[attempt + 1];
+        console.warn(
+          `[Discord] slash command registration attempt ${attempt + 1} failed: ${summarizeDiscordStartupError(error)}. Retrying in ${nextDelayMs}ms...`
+        );
+      }
+    }
+
+    throw lastError;
   }
 
   private async registerCommands(applicationId: string): Promise<void> {

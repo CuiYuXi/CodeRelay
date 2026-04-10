@@ -6,6 +6,7 @@ import type {
   BridgeEvent,
   ChannelKind,
   ProjectSummary,
+  SessionProgress,
   ThreadHistoryEntry,
   ThreadSummary
 } from "@coderelay/shared";
@@ -16,6 +17,7 @@ export type {
   BridgeEvent,
   ChannelKind,
   ProjectSummary,
+  SessionProgress,
   ThreadHistoryEntry,
   ThreadSummary,
   ThreadStatus
@@ -63,6 +65,23 @@ export interface ChannelAdapter {
 }
 
 type Listener<TEvent> = (event: TEvent) => void | Promise<void>;
+
+type SessionProgressState = {
+  lastAgentOutputAt?: string;
+  pendingApprovalIds: Set<string>;
+  recentAgentOutput: string;
+};
+
+const MAX_PROGRESS_OUTPUT_CHARS = 280;
+
+function truncateProgressText(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= MAX_PROGRESS_OUTPUT_CHARS) {
+    return trimmed;
+  }
+
+  return `...${trimmed.slice(-(MAX_PROGRESS_OUTPUT_CHARS - 3))}`;
+}
 
 export class TypedEventBus<TEvent> {
   private readonly listeners = new Set<Listener<TEvent>>();
@@ -141,6 +160,9 @@ export class ApprovalBroker {
 }
 
 export class BridgeRuntime {
+  private readonly progressBySession = new Map<string, SessionProgressState>();
+  private readonly sessionIdByApprovalRequestId = new Map<string, string>();
+
   constructor(
     private readonly deps: {
       approvalBroker: ApprovalBroker;
@@ -149,7 +171,81 @@ export class BridgeRuntime {
       eventBus: TypedEventBus<BridgeEvent>;
       sessionRegistry: SessionRegistry;
     }
-  ) {}
+  ) {
+    this.deps.eventBus.subscribe((event) => {
+      this.updateProgress(event);
+    });
+  }
+
+  private getProgressState(sessionId: string): SessionProgressState {
+    const existing = this.progressBySession.get(sessionId);
+    if (existing) {
+      return existing;
+    }
+
+    const created: SessionProgressState = {
+      pendingApprovalIds: new Set<string>(),
+      recentAgentOutput: ""
+    };
+    this.progressBySession.set(sessionId, created);
+    return created;
+  }
+
+  private clearPendingApprovals(sessionId: string): void {
+    const state = this.progressBySession.get(sessionId);
+    if (!state) {
+      return;
+    }
+
+    for (const requestId of state.pendingApprovalIds) {
+      this.sessionIdByApprovalRequestId.delete(requestId);
+    }
+
+    state.pendingApprovalIds.clear();
+  }
+
+  private updateProgress(event: BridgeEvent): void {
+    switch (event.type) {
+      case "turn.started":
+        this.clearPendingApprovals(event.sessionId);
+        return;
+      case "turn.completed":
+      case "turn.interrupted":
+        this.clearPendingApprovals(event.sessionId);
+        return;
+      case "message.agent.delta": {
+        const state = this.getProgressState(event.sessionId);
+        state.lastAgentOutputAt = new Date().toISOString();
+        state.recentAgentOutput = truncateProgressText(`${state.recentAgentOutput}${event.textDelta}`);
+        return;
+      }
+      case "message.agent.done": {
+        const state = this.getProgressState(event.sessionId);
+        state.lastAgentOutputAt = new Date().toISOString();
+        state.recentAgentOutput = truncateProgressText(event.finalText);
+        return;
+      }
+      case "approval.requested": {
+        const state = this.getProgressState(event.request.sessionId);
+        state.pendingApprovalIds.add(event.request.id);
+        this.sessionIdByApprovalRequestId.set(event.request.id, event.request.sessionId);
+        return;
+      }
+      case "approval.resolved": {
+        const sessionId = this.sessionIdByApprovalRequestId.get(event.requestId);
+        if (!sessionId) {
+          return;
+        }
+
+        this.sessionIdByApprovalRequestId.delete(event.requestId);
+        const state = this.progressBySession.get(sessionId);
+        state?.pendingApprovalIds.delete(event.requestId);
+        return;
+      }
+      default:
+        return;
+    }
+  }
 
   async ensureSession(sessionId: string): Promise<string> {
     const existingWorkspace = this.deps.sessionRegistry.getWorkspace(sessionId);
@@ -215,6 +311,16 @@ export class BridgeRuntime {
 
   async getCurrentWorkspace(sessionId: string): Promise<string> {
     return this.ensureSession(sessionId);
+  }
+
+  async getProgress(sessionId: string): Promise<SessionProgress> {
+    await this.ensureSession(sessionId);
+    const state = this.progressBySession.get(sessionId);
+    return {
+      lastAgentOutputAt: state?.lastAgentOutputAt,
+      recentAgentOutput: state?.recentAgentOutput ?? "",
+      waitingForApproval: Boolean(state && state.pendingApprovalIds.size > 0)
+    };
   }
 
   getApprovalPolicy(): CodexApprovalPolicy {
