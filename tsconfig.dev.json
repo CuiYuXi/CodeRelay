@@ -1,0 +1,26 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@coderelay/shared": [
+        "./packages/shared/src/index.ts"
+      ],
+      "@coderelay/bridge-core": [
+        "./packages/bridge-core/src/index.ts"
+      ],
+      "@coderelay/codex-adapter": [
+        "./packages/codex-adapter/src/index.ts"
+      ],
+      "@coderelay/channel-telegram": [
+        "./packages/channel-telegram/src/index.ts"
+      ],
+      "@coderelay/channel-discord": [
+        "./packages/channel-discord/src/index.ts"
+      ],
+      "@coderelay/channel-feishu": [
+        "./packages/channel-feishu/src/index.ts"
+      ]
+    }
+  }
+}

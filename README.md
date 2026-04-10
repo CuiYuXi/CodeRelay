@@ -1,4 +1,4 @@
-# CodeRelay
+﻿# CodeRelay
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
@@ -185,6 +185,8 @@ Notes:
 
 - `CODERELAY_DEFAULT_WORKSPACE` must be an absolute path to the workspace you want Codex to operate in
 - on macOS, the default Codex binary path is usually `/Applications/Codex.app/Contents/Resources/codex`
+- on Windows, prefer pointing `CODERELAY_CODEX_COMMAND` to the runnable Codex CLI copy under `%USERPROFILE%\\.codex\\.sandbox-bin\\codex.exe`, for example `C:\\Users\\<you>\\.codex\\.sandbox-bin\\codex.exe`
+- on Windows, avoid `C:\\Program Files\\WindowsApps\\...\\codex.exe` if it fails with `EPERM` or `Access is denied` when CodeRelay tries to spawn `codex app-server`
 - for most local single-user setups, `CODERELAY_CODEX_APPROVAL_POLICY=on-request` is the best balance between safety and fewer interruptions
 - set `DISCORD_UI_LANGUAGE=zh-CN` if you want Discord command descriptions and fixed system replies in Chinese
 - if port `4317` is already in use, choose another value such as `4318`
@@ -255,3 +257,6 @@ Repository rules:
 ## License
 
 MIT. See [LICENSE](./LICENSE).
+
+
+

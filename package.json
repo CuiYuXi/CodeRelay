@@ -14,7 +14,7 @@
   "scripts": {
     "build": "tsc -b",
     "clean": "tsc -b --clean",
-    "dev": "tsx apps/im-bridge-server/src/index.ts",
+    "dev": "tsx --tsconfig tsconfig.dev.json apps/im-bridge-server/src/index.ts",
     "typecheck": "tsc -b --pretty false",
     "test": "tsx --test packages/bridge-core/src/bridge-core.test.ts packages/codex-adapter/src/codex-adapter.test.ts packages/channel-telegram/src/channel-telegram.test.ts packages/channel-discord/src/channel-discord.test.ts"
   },

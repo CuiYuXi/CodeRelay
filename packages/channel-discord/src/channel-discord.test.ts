@@ -10,6 +10,7 @@ import {
   formatDiscordRecentHistory,
   formatDiscordThreadList,
   formatDiscordThreadSummary,
+  resolveDiscordThreadSelection,
   truncateDiscordText
 } from "./index.js";
 
@@ -159,6 +160,27 @@ test("discord helper functions format project lists", () => {
   assert.equal(projects.includes("1. CodeRelay 当前"), true);
   assert.equal(projects.includes("线程数: 6"), true);
   assert.equal(formatDiscordProjectList([], undefined, 5).includes("No projects"), true);
+});
+
+test("discord helper functions resolve thread selection by index or id", () => {
+  const threads = [
+    {
+      id: "019d720c-e39b-7e70-b418-307882e37e1b",
+      status: "idle" as const,
+      title: "Planning",
+      workspace: "/workspace"
+    },
+    {
+      id: "abc123-thread",
+      status: "running" as const,
+      title: "Implement",
+      workspace: "/workspace"
+    }
+  ];
+
+  assert.deepEqual(resolveDiscordThreadSelection(threads, "1"), [threads[0]]);
+  assert.deepEqual(resolveDiscordThreadSelection(threads, "abc"), [threads[1]]);
+  assert.deepEqual(resolveDiscordThreadSelection(threads, "missing"), []);
 });
 
 test("discord helper functions format approval policy text", () => {

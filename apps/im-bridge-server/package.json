@@ -7,7 +7,7 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc -b",
-    "dev": "tsx src/index.ts"
+    "dev": "tsx --tsconfig ../../tsconfig.dev.json src/index.ts"
   },
   "dependencies": {
     "@coderelay/bridge-core": "0.1.0",

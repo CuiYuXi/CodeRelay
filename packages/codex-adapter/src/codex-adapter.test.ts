@@ -392,6 +392,40 @@ test("codex app-server adapter restores persisted session bindings on startup", 
   });
 });
 
+test("codex app-server adapter normalizes persisted active thread status on startup", async () => {
+  const bus = new TypedEventBus<BridgeEvent>();
+  const store = new MemorySessionBindingStore();
+  store.bindings = [
+    {
+      channel: "discord",
+      sessionId: "chat-restore-running",
+      thread: {
+        id: "thread-running",
+        status: "running",
+        title: "Running Thread",
+        workspace: "/workspace"
+      }
+    }
+  ];
+
+  const adapter = new CodexAppServerAdapter({
+    approvalPolicy: "untrusted",
+    client: new FakeAppServerClient(),
+    clientName: "CodeRelay",
+    eventBus: bus,
+    sessionBindingStore: store,
+    workspaceRoot: "/workspace"
+  });
+
+  assert.deepEqual(await adapter.getSessionThread("chat-restore-running"), {
+    id: "thread-running",
+    status: "idle",
+    title: "Running Thread",
+    workspace: "/workspace"
+  });
+  assert.equal(store.bindings[0]?.thread.status, "idle");
+});
+
 test("codex app-server adapter uses the updated approval policy for future turns", async () => {
   const bus = new TypedEventBus<BridgeEvent>();
   const client = new FakeAppServerClient();

@@ -68,7 +68,7 @@ packages/
 
 ## 环境要求
 
-- macOS，并已安装 Codex 桌面应用
+- macOS 或 Windows，并已安装 Codex 桌面应用
 - Node.js `20+`
 - `npm`
 - 一个用于测试的 Discord server
@@ -88,6 +88,12 @@ npm install
 
 ```bash
 cp apps/im-bridge-server/.env.example apps/im-bridge-server/.env.local
+```
+
+如果你在 Windows PowerShell 中操作，也可以使用：
+
+```powershell
+Copy-Item apps/im-bridge-server/.env.example apps/im-bridge-server/.env.local
 ```
 
 3. 在 `apps/im-bridge-server/.env.local` 中填写必需配置。
@@ -181,10 +187,19 @@ DISCORD_ALLOWED_CHANNEL_IDS=your-channel-id
 DISCORD_UI_LANGUAGE=zh-CN
 ```
 
+在 Windows 上，建议至少把这两个配置改成当前机器的实际路径：
+
+```dotenv
+CODERELAY_CODEX_COMMAND=C:\Users\<你的用户名>\.codex\.sandbox-bin\codex.exe
+CODERELAY_DEFAULT_WORKSPACE=C:\absolute\path\to\your\workspace
+```
+
 说明：
 
 - `CODERELAY_DEFAULT_WORKSPACE` 必须是 Codex 要操作的工作目录的绝对路径
 - 在 macOS 上，Codex 二进制路径通常是 `/Applications/Codex.app/Contents/Resources/codex`
+- 在 Windows 上，建议优先把 `CODERELAY_CODEX_COMMAND` 指向 `%USERPROFILE%\.codex\.sandbox-bin\codex.exe`
+- 如果 Windows 上的 `C:\Program Files\WindowsApps\...\codex.exe` 在启动 CodeRelay 时触发 `EPERM`、`Access is denied` 或类似 `spawn` 错误，不要继续用那个路径
 - 对大多数本地单人使用场景来说，`CODERELAY_CODEX_APPROVAL_POLICY=on-request` 往往是在安全性和减少打断之间更平衡的选择
 - 如果你希望 Discord 命令描述和固定系统回复显示为英文，可将 `DISCORD_UI_LANGUAGE` 设置为 `en-US`
 - 如果端口 `4317` 已被占用，可改成 `4318` 等其他端口

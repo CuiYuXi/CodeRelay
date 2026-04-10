@@ -219,7 +219,7 @@ const EN_US_COPY: DiscordCopy = {
   recentLimitDescription: "Maximum number of messages to show",
   recentRoleAssistant: "Codex",
   recentRoleUser: "You",
-  optionResumeIdDescription: "Thread id or id prefix",
+  optionResumeIdDescription: "Thread id, id prefix, or list index",
   optionTitleDescription: "Optional thread title",
   resumedThreadPrefix: "Resumed thread.",
   resumeDescription: "Resume an existing thread",
@@ -310,7 +310,7 @@ const ZH_CN_COPY: DiscordCopy = {
   recentLimitDescription: "最多显示多少条消息",
   recentRoleAssistant: "Codex",
   recentRoleUser: "你",
-  optionResumeIdDescription: "线程 ID 或 ID 前缀",
+  optionResumeIdDescription: "线程 ID、ID 前缀或列表序号",
   optionTitleDescription: "可选的线程标题",
   resumedThreadPrefix: "已恢复线程。",
   resumeDescription: "恢复一条已有线程",
@@ -415,6 +415,23 @@ export function formatDiscordProjectList(
     ...lines,
     copy.projectSwitchHint
   ].join("\n");
+}
+
+export function resolveDiscordThreadSelection(
+  threads: ThreadSummary[],
+  rawQuery: string
+): ThreadSummary[] {
+  const query = rawQuery.trim().toLowerCase();
+  const index = Number.parseInt(query, 10);
+
+  if (Number.isInteger(index) && index >= 1 && index <= threads.length) {
+    return [threads[index - 1]];
+  }
+
+  return threads.filter((thread) => {
+    const threadId = thread.id.toLowerCase();
+    return threadId === query || threadId.startsWith(query);
+  });
 }
 
 export function buildDiscordHelpText(language: DiscordUiLanguage = "en-US"): string {
@@ -972,17 +989,17 @@ export class DiscordChannelAdapter implements ChannelAdapter {
       return;
     }
 
-    const query = interaction.options.getString("id", true).toLowerCase();
+    const rawQuery = interaction.options.getString("id", true).trim();
     const threads = await this.deps.runtime.listThreads(sessionId);
-    const matches = threads.filter((thread) => thread.id.toLowerCase() === query || thread.id.toLowerCase().startsWith(query));
+    const matches = resolveDiscordThreadSelection(threads, rawQuery);
 
     if (matches.length === 0) {
-      await safeReplyWithLanguage(interaction, this.copy.noThreadMatched(query), this.language);
+      await safeReplyWithLanguage(interaction, this.copy.noThreadMatched(rawQuery), this.language);
       return;
     }
 
     if (matches.length > 1) {
-      await safeReplyWithLanguage(interaction, this.copy.multipleThreadsMatched(query), this.language);
+      await safeReplyWithLanguage(interaction, this.copy.multipleThreadsMatched(rawQuery), this.language);
       return;
     }
 

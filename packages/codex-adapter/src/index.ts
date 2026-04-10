@@ -508,6 +508,17 @@ function mapThreadStatus(threadStatus: AppServerThread["status"]): ThreadSummary
   }
 }
 
+function normalizeRestoredThreadSummary(thread: ThreadSummary): ThreadSummary {
+  if (thread.status === "running" || thread.status === "awaiting_approval") {
+    return {
+      ...thread,
+      status: "idle"
+    };
+  }
+
+  return thread;
+}
+
 function summarizeUserInput(input: AppServerUserInput): string {
   switch (input.type) {
     case "text":
@@ -1055,8 +1066,19 @@ export class CodexAppServerAdapter implements CodexAdapter {
   }
 
   private restorePersistedSessions(): void {
+    let restoredAny = false;
     for (const binding of this.sessionBindingStore.load()) {
-      this.bindSessionToThread(binding.sessionId, binding.channel, binding.thread, false);
+      this.bindSessionToThread(
+        binding.sessionId,
+        binding.channel,
+        normalizeRestoredThreadSummary(binding.thread),
+        false
+      );
+      restoredAny = true;
+    }
+
+    if (restoredAny) {
+      this.persistSessionBindings();
     }
   }
 
