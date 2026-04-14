@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -9,6 +10,7 @@ import type {
   ChannelKind,
   CodexApprovalPolicy,
   CodexAdapter,
+  PromptAttachment,
   ProjectSummary,
   ResumeThreadInput,
   SendPromptInput,
@@ -116,6 +118,7 @@ type TurnStartedNotification = {
 type AppServerUserInput =
   | {
       text?: string;
+      text_elements?: unknown[];
       type: "text";
     }
   | {
@@ -203,6 +206,7 @@ type SessionState = {
 };
 
 type CodexAppServerAdapterConfig = {
+  attachmentMaterializer?: AttachmentMaterializer;
   approvalPolicy: CodexApprovalPolicy;
   client?: AppServerClient;
   clientName: string;
@@ -215,7 +219,21 @@ type CodexAppServerAdapterConfig = {
     summary: string
   ) => Promise<ApprovalDecision>;
   sessionBindingStore?: SessionBindingStore;
+  threadPreferenceStore?: ThreadPreferenceStore;
   workspaceRoot: string;
+};
+
+type MaterializedAttachment = PromptAttachment & {
+  downloadError?: string;
+  localPath?: string;
+};
+
+type AttachmentMaterializer = {
+  materialize(
+    workspace: string,
+    sessionId: string,
+    attachment: PromptAttachment
+  ): Promise<MaterializedAttachment>;
 };
 
 type PersistedSessionBinding = {
@@ -227,6 +245,28 @@ type PersistedSessionBinding = {
 type SessionBindingStore = {
   load(): PersistedSessionBinding[];
   save(bindings: PersistedSessionBinding[]): void;
+};
+
+type PersistedThreadPreference = {
+  hidden?: boolean;
+  pinned?: boolean;
+  threadId: string;
+  workspace: string;
+};
+
+type PersistedProjectPreference = {
+  pinned?: boolean;
+  workspace: string;
+};
+
+type PersistedPreferences = {
+  projects: PersistedProjectPreference[];
+  threads: PersistedThreadPreference[];
+};
+
+type ThreadPreferenceStore = {
+  load(): PersistedPreferences;
+  save(preferences: PersistedPreferences): void;
 };
 
 class FileSessionBindingStore implements SessionBindingStore {
@@ -268,6 +308,191 @@ class FileSessionBindingStore implements SessionBindingStore {
       "utf8"
     );
   }
+}
+
+class FileThreadPreferenceStore implements ThreadPreferenceStore {
+  constructor(private readonly filePath: string) {}
+
+  load(): PersistedPreferences {
+    if (!existsSync(this.filePath)) {
+      return { projects: [], threads: [] };
+    }
+
+    try {
+      const raw = readFileSync(this.filePath, "utf8");
+      const parsed = JSON.parse(raw) as
+        | {
+            projects?: PersistedProjectPreference[];
+            threads?: PersistedThreadPreference[];
+          }
+        | PersistedThreadPreference[];
+      const threads = Array.isArray(parsed) ? parsed : parsed.threads;
+      const projects = Array.isArray(parsed) ? [] : parsed.projects;
+
+      return {
+        projects: Array.isArray(projects) ? projects.filter(isPersistedProjectPreference) : [],
+        threads: Array.isArray(threads) ? threads.filter(isPersistedThreadPreference) : []
+      };
+    } catch {
+      return { projects: [], threads: [] };
+    }
+  }
+
+  save(preferences: PersistedPreferences): void {
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    writeFileSync(
+      this.filePath,
+      `${JSON.stringify({ version: 1, ...preferences }, null, 2)}\n`,
+      "utf8"
+    );
+  }
+}
+
+function isPersistedThreadPreference(value: unknown): value is PersistedThreadPreference {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+
+  const preference = value as PersistedThreadPreference;
+  return (
+    typeof preference.threadId === "string" &&
+    typeof preference.workspace === "string" &&
+    (preference.hidden === undefined || typeof preference.hidden === "boolean") &&
+    (preference.pinned === undefined || typeof preference.pinned === "boolean")
+  );
+}
+
+function isPersistedProjectPreference(value: unknown): value is PersistedProjectPreference {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+
+  const preference = value as PersistedProjectPreference;
+  return (
+    typeof preference.workspace === "string" &&
+    (preference.pinned === undefined || typeof preference.pinned === "boolean")
+  );
+}
+
+function sanitizePathSegment(value: string, fallback = "item"): string {
+  const sanitized = value.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  return sanitized || fallback;
+}
+
+class FileAttachmentMaterializer implements AttachmentMaterializer {
+  async materialize(
+    workspace: string,
+    sessionId: string,
+    attachment: PromptAttachment
+  ): Promise<MaterializedAttachment> {
+    try {
+      const response = await fetch(attachment.url);
+      if (!response.ok) {
+        throw new Error(`download failed with status ${response.status}`);
+      }
+
+      const downloadDate = new Date().toISOString().slice(0, 10);
+      const targetPath = join(
+        workspace,
+        ".coderelay",
+        "inbox",
+        downloadDate,
+        sanitizePathSegment(sessionId, "session"),
+        `${Date.now()}-${randomUUID().slice(0, 8)}-${sanitizePathSegment(attachment.name, "attachment")}`
+      );
+
+      mkdirSync(dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, Buffer.from(await response.arrayBuffer()));
+
+      return {
+        ...attachment,
+        localPath: targetPath
+      };
+    } catch (error) {
+      return {
+        ...attachment,
+        downloadError: error instanceof Error ? error.message : String(error)
+      };
+    }
+  }
+}
+
+function threadPreferenceKey(workspace: string, threadId: string): string {
+  return `${workspace}\0${threadId}`;
+}
+
+type ThreadPreferenceMap = Map<string, PersistedThreadPreference>;
+type ProjectPreferenceMap = Map<string, PersistedProjectPreference>;
+
+function applyThreadPreference(
+  thread: ThreadSummary,
+  threadPreferences: ThreadPreferenceMap
+): ThreadSummary {
+  const preference = threadPreferences.get(threadPreferenceKey(thread.workspace, thread.id));
+  return {
+    ...thread,
+    hidden: preference?.hidden || undefined,
+    pinned: preference?.pinned || undefined
+  };
+}
+
+function sortThreadsWithPreferences(
+  threads: ThreadSummary[],
+  threadPreferences: ThreadPreferenceMap
+): ThreadSummary[] {
+  return threads
+    .map((thread, index) => ({
+      index,
+      thread: applyThreadPreference(thread, threadPreferences)
+    }))
+    .sort((left, right) => {
+      const leftPinned = left.thread.pinned ? 1 : 0;
+      const rightPinned = right.thread.pinned ? 1 : 0;
+      return rightPinned - leftPinned || left.index - right.index;
+    })
+    .map((entry) => entry.thread);
+}
+
+function visibleThreads(
+  threads: ThreadSummary[],
+  threadPreferences: ThreadPreferenceMap
+): ThreadSummary[] {
+  return sortThreadsWithPreferences(threads, threadPreferences).filter((thread) => !thread.hidden);
+}
+
+function hiddenThreads(
+  threads: ThreadSummary[],
+  threadPreferences: ThreadPreferenceMap
+): ThreadSummary[] {
+  return sortThreadsWithPreferences(threads, threadPreferences).filter((thread) => thread.hidden);
+}
+
+function applyProjectPreference(
+  project: ProjectSummary,
+  projectPreferences: ProjectPreferenceMap
+): ProjectSummary {
+  const preference = projectPreferences.get(project.workspace);
+  return {
+    ...project,
+    pinned: preference?.pinned || undefined
+  };
+}
+
+function sortProjectsWithPreferences(
+  projects: ProjectSummary[],
+  projectPreferences: ProjectPreferenceMap
+): ProjectSummary[] {
+  return projects
+    .map((project, index) => ({
+      index,
+      project: applyProjectPreference(project, projectPreferences)
+    }))
+    .sort((left, right) => {
+      const leftPinned = left.project.pinned ? 1 : 0;
+      const rightPinned = right.project.pinned ? 1 : 0;
+      return rightPinned - leftPinned || left.index - right.index;
+    })
+    .map((entry) => entry.project);
 }
 
 class ProcessAppServerClient implements AppServerClient {
@@ -656,8 +881,235 @@ function normalizeGrantedPermissions(params: PermissionsApprovalRequest["permiss
   return permissions;
 }
 
+function normalizeCommandText(command: string | null | undefined): string {
+  return command?.replace(/\s+/g, " ").trim() ?? "";
+}
+
+function unwrapShellCommand(command: string): string {
+  const singleQuotedMatch = command.match(/^(?:\/bin\/)?(?:bash|zsh|sh)\s+-lc\s+'([\s\S]*)'$/);
+  if (singleQuotedMatch) {
+    return singleQuotedMatch[1].replace(/'\\''/g, "'");
+  }
+
+  const doubleQuotedMatch = command.match(/^(?:\/bin\/)?(?:bash|zsh|sh)\s+-lc\s+"([\s\S]*)"$/);
+  if (doubleQuotedMatch) {
+    return doubleQuotedMatch[1].replace(/\\"/g, "\"");
+  }
+
+  return command;
+}
+
+function commandMatchesSafePrefix(command: string, prefix: string): boolean {
+  return command === prefix || command.startsWith(`${prefix} `);
+}
+
+function isSafeReadOnlyCommand(command: string | null | undefined): boolean {
+  const normalized = normalizeCommandText(command);
+  if (!normalized) {
+    return false;
+  }
+
+  const unwrapped = normalizeCommandText(unwrapShellCommand(normalized));
+  if (
+    ["&&", "||", ";", ">", "<", "$(", "`"].some((token) => unwrapped.includes(token))
+  ) {
+    return false;
+  }
+
+  if (/^(rm|mv|chmod|chown|sudo|curl|wget|scp|ssh)\b/.test(unwrapped)) {
+    return false;
+  }
+
+  const safePrefixes = [
+    "pwd",
+    "date",
+    "ls",
+    "find",
+    "rg",
+    "cat",
+    "head",
+    "tail",
+    "sed -n",
+    "wc",
+    "sort",
+    "uniq",
+    "cut",
+    "grep",
+    "git status",
+    "git diff",
+    "git show",
+    "git branch --show-current",
+    "npm test",
+    "npm run test",
+    "npm run typecheck",
+    "node -v",
+    "python --version",
+    "python3 --version",
+    "uname -a",
+    "which codex"
+  ];
+
+  return unwrapped.split("|").every((segment) => {
+    const normalizedSegment = normalizeCommandText(segment);
+    return safePrefixes.some((prefix) => commandMatchesSafePrefix(normalizedSegment, prefix));
+  });
+}
+
+function isPathWithinWorkspace(
+  candidatePath: string | null | undefined,
+  workspace: string | undefined
+): boolean {
+  if (!candidatePath || !workspace) {
+    return false;
+  }
+
+  const resolvedCandidate = resolve(candidatePath);
+  const resolvedWorkspace = resolve(workspace);
+  return (
+    resolvedCandidate === resolvedWorkspace ||
+    resolvedCandidate.startsWith(`${resolvedWorkspace}${sep}`)
+  );
+}
+
+function shouldAutoApproveCommandRequest(
+  policy: CodexApprovalPolicy,
+  params: CommandExecutionApprovalRequest
+): boolean {
+  if (policy === "never") {
+    return true;
+  }
+
+  return policy === "on-request" && isSafeReadOnlyCommand(params.command);
+}
+
+function shouldAutoApproveFileChangeRequest(
+  policy: CodexApprovalPolicy,
+  _params: FileChangeApprovalRequest,
+  _workspace: string | undefined
+): boolean {
+  return policy === "never";
+}
+
+function shouldAutoApprovePermissionsRequest(
+  policy: CodexApprovalPolicy,
+  params: PermissionsApprovalRequest,
+  workspace: string | undefined
+): boolean {
+  if (policy === "never") {
+    return true;
+  }
+
+  if (policy !== "on-request") {
+    return false;
+  }
+
+  if (params.permissions.network?.enabled) {
+    return false;
+  }
+
+  const readPaths = params.permissions.fileSystem?.read ?? [];
+  const writePaths = params.permissions.fileSystem?.write ?? [];
+  return (
+    writePaths.length === 0 &&
+    readPaths.every((path) => isPathWithinWorkspace(path, workspace)) &&
+    writePaths.every((path) => isPathWithinWorkspace(path, workspace))
+  );
+}
+
+function formatAttachmentLabel(kind: "file" | "image"): string {
+  return kind === "image" ? "image" : "file";
+}
+
+function summarizePromptAttachments(attachments: SendPromptInput["attachments"]): string {
+  const normalized = attachments ?? [];
+  if (normalized.length === 0) {
+    return "";
+  }
+
+  return normalized
+    .map((attachment) => `[${formatAttachmentLabel(attachment.kind)}: ${attachment.name}]`)
+    .join(" ");
+}
+
+function formatPromptHistoryText(input: SendPromptInput): string {
+  const attachmentSummary = summarizePromptAttachments(input.attachments);
+  const prompt = input.text.trim();
+  if (prompt && attachmentSummary) {
+    return `${prompt}\n${attachmentSummary}`;
+  }
+
+  return prompt || attachmentSummary;
+}
+
+function buildMockAssistantText(input: SendPromptInput): string {
+  const attachmentSummary = summarizePromptAttachments(input.attachments);
+  const attachmentSuffix = attachmentSummary ? ` Attachments: ${attachmentSummary}` : "";
+  return `[mock] Codex integration is not wired yet. Message was: ${input.text}${attachmentSuffix}`;
+}
+
+function buildAppServerUserInput(
+  input: SendPromptInput,
+  attachments: MaterializedAttachment[]
+): AppServerUserInput[] {
+  const fileAttachments = attachments.filter((attachment) => attachment.kind === "file");
+  const imageAttachments = attachments.filter((attachment) => attachment.kind === "image");
+  const textParts: string[] = [];
+  const prompt = input.text.trim();
+
+  if (prompt) {
+    textParts.push(prompt);
+  }
+
+  if (fileAttachments.length > 0) {
+    textParts.push(
+      [
+        "Attached local files:",
+        ...fileAttachments.map((attachment) => {
+          const details: string[] = [];
+          if (attachment.contentType) {
+            details.push(attachment.contentType);
+          }
+          if (attachment.downloadError) {
+            details.push(`download failed: ${attachment.downloadError}`);
+          }
+          const detailsSuffix = details.length > 0 ? ` (${details.join(", ")})` : "";
+          return `- ${attachment.name}${detailsSuffix}: ${attachment.localPath ?? attachment.url}`;
+        })
+      ].join("\n")
+    );
+  }
+
+  const userInput: AppServerUserInput[] = [];
+  if (textParts.length > 0) {
+    userInput.push({
+      text: textParts.join("\n\n"),
+      text_elements: [],
+      type: "text"
+    });
+  }
+
+  for (const attachment of imageAttachments) {
+    if (attachment.localPath) {
+      userInput.push({
+        path: attachment.localPath,
+        type: "localImage"
+      });
+      continue;
+    }
+
+    userInput.push({
+      type: "image",
+      url: attachment.url
+    });
+  }
+
+  return userInput;
+}
+
 export class MockCodexAdapter implements CodexAdapter {
+  private readonly projectPreferences: ProjectPreferenceMap = new Map();
   private readonly sessionThreads = new Map<string, ThreadSummary>();
+  private readonly threadPreferences: ThreadPreferenceMap = new Map();
   private readonly threadHistoryBySession = new Map<string, ThreadHistoryEntry[]>();
   private approvalPolicy: CodexApprovalPolicy = "untrusted";
 
@@ -680,6 +1132,22 @@ export class MockCodexAdapter implements CodexAdapter {
     this.threadHistoryBySession.delete(sessionId);
   }
 
+  private listAllThreads(workspace: string): ThreadSummary[] {
+    const threads = Array.from(this.sessionThreads.values()).filter((thread) => thread.workspace === workspace);
+    if (threads.length > 0) {
+      return threads;
+    }
+
+    return [
+      {
+        id: "mock-thread",
+        workspace,
+        title: "Mock Thread",
+        status: "idle"
+      }
+    ];
+  }
+
   async listProjects(limit: number): Promise<ProjectSummary[]> {
     const projectMap = new Map<string, ProjectSummary>();
     for (const thread of this.sessionThreads.values()) {
@@ -696,23 +1164,28 @@ export class MockCodexAdapter implements CodexAdapter {
       });
     }
 
-    return Array.from(projectMap.values()).slice(0, Math.max(limit, 1));
+    for (const preference of this.projectPreferences.values()) {
+      if (preference.pinned && !projectMap.has(preference.workspace)) {
+        projectMap.set(preference.workspace, {
+          name: buildProjectName(preference.workspace),
+          threadCount: 0,
+          workspace: preference.workspace
+        });
+      }
+    }
+
+    return sortProjectsWithPreferences(Array.from(projectMap.values()), this.projectPreferences).slice(
+      0,
+      Math.max(limit, 1)
+    );
   }
 
   async listThreads(workspace: string): Promise<ThreadSummary[]> {
-    const threads = Array.from(this.sessionThreads.values()).filter((thread) => thread.workspace === workspace);
-    if (threads.length > 0) {
-      return threads;
-    }
+    return visibleThreads(this.listAllThreads(workspace), this.threadPreferences);
+  }
 
-    return [
-      {
-        id: "mock-thread",
-        workspace,
-        title: "Mock Thread",
-        status: "idle"
-      }
-    ];
+  async listHiddenThreads(workspace: string): Promise<ThreadSummary[]> {
+    return hiddenThreads(this.listAllThreads(workspace), this.threadPreferences);
   }
 
   async readThreadHistory(sessionId: string, limit: number): Promise<ThreadHistoryEntry[]> {
@@ -747,6 +1220,82 @@ export class MockCodexAdapter implements CodexAdapter {
     return thread;
   }
 
+  async renameThread(sessionId: string, title: string): Promise<ThreadSummary | null> {
+    const thread = this.sessionThreads.get(sessionId);
+    if (!thread) {
+      return null;
+    }
+
+    const renamed = {
+      ...thread,
+      title
+    };
+    this.sessionThreads.set(sessionId, renamed);
+    return renamed;
+  }
+
+  async setProjectPinned(workspace: string, pinned: boolean): Promise<ProjectSummary> {
+    if (pinned) {
+      this.projectPreferences.set(workspace, {
+        pinned: true,
+        workspace
+      });
+    } else {
+      this.projectPreferences.delete(workspace);
+    }
+
+    return {
+      name: buildProjectName(workspace),
+      pinned: pinned || undefined,
+      threadCount: this.listAllThreads(workspace).filter((thread) => thread.id !== "mock-thread").length,
+      workspace
+    };
+  }
+
+  async setThreadHidden(workspace: string, threadId: string, hidden: boolean): Promise<ThreadSummary | null> {
+    const thread = this.listAllThreads(workspace).find((candidate) => candidate.id === threadId);
+    if (!thread) {
+      return null;
+    }
+
+    const key = threadPreferenceKey(workspace, threadId);
+    const existing = this.threadPreferences.get(key) ?? { threadId, workspace };
+    const updated = {
+      ...existing,
+      hidden,
+      pinned: hidden ? false : existing.pinned
+    };
+    if (!updated.hidden && !updated.pinned) {
+      this.threadPreferences.delete(key);
+    } else {
+      this.threadPreferences.set(key, updated);
+    }
+
+    return applyThreadPreference(thread, this.threadPreferences);
+  }
+
+  async setThreadPinned(workspace: string, threadId: string, pinned: boolean): Promise<ThreadSummary | null> {
+    const thread = this.listAllThreads(workspace).find((candidate) => candidate.id === threadId);
+    if (!thread) {
+      return null;
+    }
+
+    const key = threadPreferenceKey(workspace, threadId);
+    const existing = this.threadPreferences.get(key) ?? { threadId, workspace };
+    const updated = {
+      ...existing,
+      hidden: pinned ? false : existing.hidden,
+      pinned
+    };
+    if (!updated.hidden && !updated.pinned) {
+      this.threadPreferences.delete(key);
+    } else {
+      this.threadPreferences.set(key, updated);
+    }
+
+    return applyThreadPreference(thread, this.threadPreferences);
+  }
+
   async sendPrompt(input: SendPromptInput): Promise<void> {
     const existingThread = this.sessionThreads.get(input.sessionId);
     if (!existingThread) {
@@ -778,7 +1327,7 @@ export class MockCodexAdapter implements CodexAdapter {
       type: "message.agent.done",
       channel: input.channel,
       sessionId: input.sessionId,
-      finalText: `[mock] Codex integration is not wired yet. Message was: ${input.text}`
+      finalText: buildMockAssistantText(input)
     });
     await this.eventBus.publish({
       type: "turn.completed",
@@ -790,12 +1339,12 @@ export class MockCodexAdapter implements CodexAdapter {
       {
         itemId: `mock-user-${Date.now()}`,
         role: "user",
-        text: input.text
+        text: formatPromptHistoryText(input)
       },
       {
         itemId: `mock-assistant-${Date.now()}`,
         role: "assistant",
-        text: `[mock] Codex integration is not wired yet. Message was: ${input.text}`
+        text: buildMockAssistantText(input)
       }
     );
     this.threadHistoryBySession.set(input.sessionId, history);
@@ -815,10 +1364,14 @@ export class MockCodexAdapter implements CodexAdapter {
 }
 
 export class CodexAppServerAdapter implements CodexAdapter {
+  private readonly attachmentMaterializer: AttachmentMaterializer;
   private readonly client: AppServerClient;
+  private readonly projectPreferences: ProjectPreferenceMap = new Map();
   private readonly sessions = new Map<string, SessionState>();
   private readonly sessionIdByThreadId = new Map<string, string>();
   private readonly sessionBindingStore: SessionBindingStore;
+  private readonly threadPreferences: ThreadPreferenceMap = new Map();
+  private readonly threadPreferenceStore: ThreadPreferenceStore;
   private readonly turnsWithFinalMessage = new Set<string>();
   private approvalPolicy: CodexApprovalPolicy;
 
@@ -834,12 +1387,17 @@ export class CodexAppServerAdapter implements CodexAdapter {
     this.sessionBindingStore =
       config.sessionBindingStore ??
       new FileSessionBindingStore(join(config.workspaceRoot, ".coderelay", "session-bindings.json"));
+    this.attachmentMaterializer = config.attachmentMaterializer ?? new FileAttachmentMaterializer();
+    this.threadPreferenceStore =
+      config.threadPreferenceStore ??
+      new FileThreadPreferenceStore(join(config.workspaceRoot, ".coderelay", "thread-preferences.json"));
     this.approvalPolicy = config.approvalPolicy;
 
     this.client.setNotificationHandler(async (notification) => {
       await this.handleNotification(notification);
     });
     this.client.setServerRequestHandler(async (request) => this.handleServerRequest(request));
+    this.restoreThreadPreferences();
     this.restorePersistedSessions();
   }
 
@@ -851,12 +1409,41 @@ export class CodexAppServerAdapter implements CodexAdapter {
     this.approvalPolicy = policy;
   }
 
-  async listThreads(workspace: string): Promise<ThreadSummary[]> {
+  async getHealthSnapshot(): Promise<{
+    message: string;
+    ok: boolean;
+  }> {
+    try {
+      await this.client.request<AppServerThreadListResponse>("thread/list", {
+        limit: 1,
+        sortKey: "updated_at"
+      });
+      return {
+        message: "reachable",
+        ok: true
+      };
+    } catch (error) {
+      return {
+        message: error instanceof Error ? error.message : String(error),
+        ok: false
+      };
+    }
+  }
+
+  private async listAllThreads(workspace: string): Promise<ThreadSummary[]> {
     const response = await this.client.request<AppServerThreadListResponse>("thread/list", {
       cwd: workspace
     });
 
     return response.data.map((thread) => mapThreadSummary(thread));
+  }
+
+  async listThreads(workspace: string): Promise<ThreadSummary[]> {
+    return visibleThreads(await this.listAllThreads(workspace), this.threadPreferences);
+  }
+
+  async listHiddenThreads(workspace: string): Promise<ThreadSummary[]> {
+    return hiddenThreads(await this.listAllThreads(workspace), this.threadPreferences);
   }
 
   async listProjects(limit: number): Promise<ProjectSummary[]> {
@@ -888,7 +1475,20 @@ export class CodexAppServerAdapter implements CodexAdapter {
       cursor = response.nextCursor;
     } while (cursor && projects.size < requestedLimit);
 
-    return Array.from(projects.values()).slice(0, requestedLimit);
+    for (const preference of this.projectPreferences.values()) {
+      if (preference.pinned && !projects.has(preference.workspace)) {
+        projects.set(preference.workspace, {
+          name: buildProjectName(preference.workspace),
+          threadCount: 0,
+          workspace: preference.workspace
+        });
+      }
+    }
+
+    return sortProjectsWithPreferences(Array.from(projects.values()), this.projectPreferences).slice(
+      0,
+      requestedLimit
+    );
   }
 
   async getSessionThread(sessionId: string): Promise<ThreadSummary | null> {
@@ -958,15 +1558,78 @@ export class CodexAppServerAdapter implements CodexAdapter {
     return summary;
   }
 
+  async renameThread(sessionId: string, title: string): Promise<ThreadSummary | null> {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return null;
+    }
+
+    await this.client.request("thread/name/set", {
+      name: title,
+      threadId: session.thread.id
+    });
+
+    session.thread = {
+      ...session.thread,
+      title
+    };
+    this.persistSessionBindings();
+    return session.thread;
+  }
+
+  async setProjectPinned(workspace: string, pinned: boolean): Promise<ProjectSummary> {
+    if (pinned) {
+      this.projectPreferences.set(workspace, {
+        pinned: true,
+        workspace
+      });
+    } else {
+      this.projectPreferences.delete(workspace);
+    }
+
+    this.persistThreadPreferences();
+    return {
+      name: buildProjectName(workspace),
+      pinned: pinned || undefined,
+      threadCount: 0,
+      workspace
+    };
+  }
+
+  async setThreadHidden(workspace: string, threadId: string, hidden: boolean): Promise<ThreadSummary | null> {
+    const thread = (await this.listAllThreads(workspace)).find((candidate) => candidate.id === threadId);
+    if (!thread) {
+      return null;
+    }
+
+    this.updateThreadPreference(workspace, threadId, {
+      hidden,
+      pinned: hidden ? false : undefined
+    });
+    return applyThreadPreference(thread, this.threadPreferences);
+  }
+
+  async setThreadPinned(workspace: string, threadId: string, pinned: boolean): Promise<ThreadSummary | null> {
+    const thread = (await this.listAllThreads(workspace)).find((candidate) => candidate.id === threadId);
+    if (!thread) {
+      return null;
+    }
+
+    this.updateThreadPreference(workspace, threadId, {
+      hidden: pinned ? false : undefined,
+      pinned
+    });
+    return applyThreadPreference(thread, this.threadPreferences);
+  }
+
   async sendPrompt(input: SendPromptInput): Promise<void> {
     const session = await this.ensureSession(input);
-    const userInput = [
-      {
-        text: input.text,
-        text_elements: [],
-        type: "text"
-      }
-    ];
+    const materializedAttachments = await this.materializeAttachments(
+      session.thread.workspace || this.config.workspaceRoot,
+      input.sessionId,
+      input.attachments ?? []
+    );
+    const userInput = buildAppServerUserInput(input, materializedAttachments);
 
     if (session.activeTurnId) {
       try {
@@ -1063,6 +1726,73 @@ export class CodexAppServerAdapter implements CodexAdapter {
         thread: session.thread
       }))
     );
+  }
+
+  private updateThreadPreference(
+    workspace: string,
+    threadId: string,
+    changes: {
+      hidden?: boolean;
+      pinned?: boolean;
+    }
+  ): void {
+    const key = threadPreferenceKey(workspace, threadId);
+    const existing = this.threadPreferences.get(key) ?? { threadId, workspace };
+    const updated = { ...existing };
+
+    if (changes.hidden !== undefined) {
+      updated.hidden = changes.hidden;
+    }
+    if (changes.pinned !== undefined) {
+      updated.pinned = changes.pinned;
+    }
+
+    if (!updated.hidden && !updated.pinned) {
+      this.threadPreferences.delete(key);
+    } else {
+      this.threadPreferences.set(key, updated);
+    }
+
+    this.persistThreadPreferences();
+  }
+
+  private persistThreadPreferences(): void {
+    const threads = Array.from(this.threadPreferences.values())
+      .filter((preference) => preference.hidden || preference.pinned)
+      .sort((left, right) => {
+        return (
+          left.workspace.localeCompare(right.workspace) ||
+          left.threadId.localeCompare(right.threadId)
+        );
+      });
+    const projects = Array.from(this.projectPreferences.values())
+      .filter((preference) => preference.pinned)
+      .sort((left, right) => left.workspace.localeCompare(right.workspace));
+
+    this.threadPreferenceStore.save({ projects, threads });
+  }
+
+  private restoreThreadPreferences(): void {
+    const preferences = this.threadPreferenceStore.load();
+
+    for (const threadPreference of preferences.threads) {
+      if (!threadPreference.hidden && !threadPreference.pinned) {
+        continue;
+      }
+
+      this.threadPreferences.set(
+        threadPreferenceKey(threadPreference.workspace, threadPreference.threadId),
+        threadPreference
+      );
+    }
+
+    for (const projectPreference of preferences.projects) {
+      if (!projectPreference.pinned) {
+        continue;
+      }
+
+      this.projectPreferences.set(projectPreference.workspace, projectPreference);
+    }
   }
 
   private restorePersistedSessions(): void {
@@ -1190,6 +1920,11 @@ export class CodexAppServerAdapter implements CodexAdapter {
     switch (request.method) {
       case "item/commandExecution/requestApproval": {
         const params = request.params as CommandExecutionApprovalRequest;
+        if (shouldAutoApproveCommandRequest(this.approvalPolicy, params)) {
+          return {
+            decision: "accept"
+          };
+        }
         const decision = await this.requestApproval(params.threadId, buildCommandApprovalSummary(params));
         return {
           decision: decision === "allow" ? "accept" : "decline"
@@ -1197,6 +1932,12 @@ export class CodexAppServerAdapter implements CodexAdapter {
       }
       case "item/fileChange/requestApproval": {
         const params = request.params as FileChangeApprovalRequest;
+        const workspace = this.findSessionByThreadId(params.threadId)?.thread.workspace;
+        if (shouldAutoApproveFileChangeRequest(this.approvalPolicy, params, workspace)) {
+          return {
+            decision: "accept"
+          };
+        }
         const decision = await this.requestApproval(params.threadId, buildFileChangeApprovalSummary(params));
         return {
           decision: decision === "allow" ? "accept" : "decline"
@@ -1204,6 +1945,13 @@ export class CodexAppServerAdapter implements CodexAdapter {
       }
       case "item/permissions/requestApproval": {
         const params = request.params as PermissionsApprovalRequest;
+        const workspace = this.findSessionByThreadId(params.threadId)?.thread.workspace;
+        if (shouldAutoApprovePermissionsRequest(this.approvalPolicy, params, workspace)) {
+          return {
+            permissions: normalizeGrantedPermissions(params.permissions),
+            scope: "turn"
+          };
+        }
         const decision = await this.requestApproval(params.threadId, buildPermissionsApprovalSummary(params));
         return {
           permissions: decision === "allow" ? normalizeGrantedPermissions(params.permissions) : {},
@@ -1222,5 +1970,19 @@ export class CodexAppServerAdapter implements CodexAdapter {
     }
 
     return this.config.requestApproval(session.channel, session.sessionId, summary);
+  }
+
+  private async materializeAttachments(
+    workspace: string,
+    sessionId: string,
+    attachments: PromptAttachment[]
+  ): Promise<MaterializedAttachment[]> {
+    if (attachments.length === 0) {
+      return [];
+    }
+
+    return Promise.all(
+      attachments.map((attachment) => this.attachmentMaterializer.materialize(workspace, sessionId, attachment))
+    );
   }
 }

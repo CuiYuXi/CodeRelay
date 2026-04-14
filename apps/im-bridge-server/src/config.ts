@@ -20,6 +20,7 @@ export type ServerConfig = {
     allowedChannelIds: string[];
     botToken?: string;
     guildId?: string;
+    messageMode: "off" | "mention" | "mention-or-reply";
     uiLanguage: "en-US" | "zh-CN";
   };
   feishu: {
@@ -72,6 +73,23 @@ function readDiscordUiLanguage(value: string | undefined): "en-US" | "zh-CN" {
       return "en-US";
     default:
       return "en-US";
+  }
+}
+
+function readDiscordMessageMode(
+  value: string | undefined
+): "off" | "mention" | "mention-or-reply" {
+  const normalized = value?.trim().toLowerCase();
+  switch (normalized) {
+    case "mention":
+      return "mention";
+    case "mention-or-reply":
+    case "mention_or_reply":
+    case "reply":
+      return "mention-or-reply";
+    case "off":
+    default:
+      return "off";
   }
 }
 
@@ -140,6 +158,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       allowedChannelIds: readList(resolvedEnv.DISCORD_ALLOWED_CHANNEL_IDS),
       botToken: resolvedEnv.DISCORD_BOT_TOKEN,
       guildId: resolvedEnv.DISCORD_GUILD_ID,
+      messageMode: readDiscordMessageMode(resolvedEnv.DISCORD_MESSAGE_MODE),
       uiLanguage: readDiscordUiLanguage(resolvedEnv.DISCORD_UI_LANGUAGE)
     },
     feishu: {

@@ -84,6 +84,49 @@ class MemorySessionBindingStore {
   }
 }
 
+class MemoryThreadPreferenceStore {
+  preferences: {
+    projects: Array<{
+      pinned?: boolean;
+      workspace: string;
+    }>;
+    threads: Array<{
+      hidden?: boolean;
+      pinned?: boolean;
+      threadId: string;
+      workspace: string;
+    }>;
+  } = {
+    projects: [],
+    threads: []
+  };
+
+  load() {
+    return this.preferences;
+  }
+
+  save(preferences: typeof this.preferences): void {
+    this.preferences = {
+      projects: preferences.projects.map((project) => ({ ...project })),
+      threads: preferences.threads.map((thread) => ({ ...thread }))
+    };
+  }
+}
+
+class MemoryAttachmentMaterializer {
+  async materialize(_workspace: string, _sessionId: string, attachment: {
+    contentType?: string;
+    kind: "file" | "image";
+    name: string;
+    url: string;
+  }) {
+    return {
+      ...attachment,
+      localPath: `/workspace/.coderelay/inbox/${attachment.name}`
+    };
+  }
+}
+
 test("codex app-server adapter maps notifications to bridge events", async () => {
   const bus = new TypedEventBus<BridgeEvent>();
   const events: BridgeEvent[] = [];
@@ -174,6 +217,77 @@ test("codex app-server adapter maps notifications to bridge events", async () =>
   ]);
 });
 
+test("codex app-server adapter forwards Discord attachments into app-server input", async () => {
+  const bus = new TypedEventBus<BridgeEvent>();
+  const client = new FakeAppServerClient();
+  const store = new MemorySessionBindingStore();
+  client.queueResponse("thread/start", {
+    thread: {
+      cwd: "/workspace",
+      id: "thread-attachments",
+      name: "Attachment Thread",
+      preview: "",
+      status: { type: "idle" }
+    }
+  });
+  client.queueResponse("turn/start", {
+    turn: {
+      error: null,
+      id: "turn-attachments",
+      status: "inProgress"
+    }
+  });
+
+  const adapter = new CodexAppServerAdapter({
+    attachmentMaterializer: new MemoryAttachmentMaterializer(),
+    approvalPolicy: "on-request",
+    client,
+    clientName: "CodeRelay",
+    eventBus: bus,
+    sessionBindingStore: store,
+    workspaceRoot: "/workspace"
+  });
+
+  await adapter.sendPrompt({
+    attachments: [
+      {
+        contentType: "image/png",
+        kind: "image",
+        name: "screen.png",
+        url: "https://cdn.example/screen.png"
+      },
+      {
+        contentType: "text/plain",
+        kind: "file",
+        name: "error.log",
+        url: "https://cdn.example/error.log"
+      }
+    ],
+    channel: "discord",
+    sessionId: "chat-attachments",
+    text: "Please inspect these files."
+  });
+
+  assert.deepEqual(client.requests.at(-1), {
+    method: "turn/start",
+    params: {
+      approvalPolicy: "on-request",
+      input: [
+        {
+          text: "Please inspect these files.\n\nAttached local files:\n- error.log (text/plain): /workspace/.coderelay/inbox/error.log",
+          text_elements: [],
+          type: "text"
+        },
+        {
+          path: "/workspace/.coderelay/inbox/screen.png",
+          type: "localImage"
+        }
+      ],
+      threadId: "thread-attachments"
+    }
+  });
+});
+
 test("codex app-server adapter converts approvals into bridge approval flow", async () => {
   const bus = new TypedEventBus<BridgeEvent>();
   const client = new FakeAppServerClient();
@@ -232,6 +346,128 @@ test("codex app-server adapter converts approvals into bridge approval flow", as
   assert.deepEqual(response, { decision: "accept" });
 });
 
+test("codex app-server adapter auto-approves safe read-only commands in on-request mode", async () => {
+  const bus = new TypedEventBus<BridgeEvent>();
+  const client = new FakeAppServerClient();
+  const store = new MemorySessionBindingStore();
+  client.queueResponse("thread/start", {
+    thread: {
+      cwd: "/workspace",
+      id: "thread-safe-command",
+      name: null,
+      preview: "",
+      status: { type: "idle" }
+    }
+  });
+  client.queueResponse("turn/start", {
+    turn: {
+      error: null,
+      id: "turn-safe-command",
+      status: "inProgress"
+    }
+  });
+
+  const approvals: Array<{ channel: string; sessionId: string; summary: string }> = [];
+  const adapter = new CodexAppServerAdapter({
+    approvalPolicy: "on-request",
+    client,
+    clientName: "CodeRelay",
+    eventBus: bus,
+    requestApproval: async (channel, sessionId, summary) => {
+      approvals.push({ channel, sessionId, summary });
+      return "deny";
+    },
+    sessionBindingStore: store,
+    workspaceRoot: "/workspace"
+  });
+
+  await adapter.sendPrompt({
+    channel: "discord",
+    sessionId: "chat-safe-command",
+    text: "Search for TODOs"
+  });
+
+  const response = await client.emitServerRequest("item/commandExecution/requestApproval", {
+    command: "rg -n TODO packages",
+    cwd: "/workspace",
+    reason: "needs shell access",
+    threadId: "thread-safe-command"
+  });
+
+  assert.deepEqual(response, { decision: "accept" });
+  assert.deepEqual(approvals, []);
+});
+
+test("codex app-server adapter auto-approves local read permissions in on-request mode", async () => {
+  const bus = new TypedEventBus<BridgeEvent>();
+  const client = new FakeAppServerClient();
+  const store = new MemorySessionBindingStore();
+  client.queueResponse("thread/start", {
+    thread: {
+      cwd: "/workspace",
+      id: "thread-safe-perms",
+      name: null,
+      preview: "",
+      status: { type: "idle" }
+    }
+  });
+  client.queueResponse("turn/start", {
+    turn: {
+      error: null,
+      id: "turn-safe-perms",
+      status: "inProgress"
+    }
+  });
+
+  const approvals: Array<{ channel: string; sessionId: string; summary: string }> = [];
+  const adapter = new CodexAppServerAdapter({
+    approvalPolicy: "on-request",
+    client,
+    clientName: "CodeRelay",
+    eventBus: bus,
+    requestApproval: async (channel, sessionId, summary) => {
+      approvals.push({ channel, sessionId, summary });
+      return "deny";
+    },
+    sessionBindingStore: store,
+    workspaceRoot: "/workspace"
+  });
+
+  await adapter.sendPrompt({
+    channel: "discord",
+    sessionId: "chat-safe-perms",
+    text: "Inspect logs"
+  });
+
+  const response = await client.emitServerRequest("item/permissions/requestApproval", {
+    permissions: {
+      fileSystem: {
+        read: ["/workspace/logs", "/workspace/src"],
+        write: []
+      },
+      network: {
+        enabled: false
+      }
+    },
+    reason: "needs local reads",
+    threadId: "thread-safe-perms"
+  });
+
+  assert.deepEqual(response, {
+    permissions: {
+      fileSystem: {
+        read: ["/workspace/logs", "/workspace/src"],
+        write: []
+      },
+      network: {
+        enabled: false
+      }
+    },
+    scope: "turn"
+  });
+  assert.deepEqual(approvals, []);
+});
+
 test("codex app-server adapter binds resumed threads to the session", async () => {
   const bus = new TypedEventBus<BridgeEvent>();
   const client = new FakeAppServerClient();
@@ -264,6 +500,125 @@ test("codex app-server adapter binds resumed threads to the session", async () =
 
   assert.equal(thread.title, "Resumed Thread");
   assert.deepEqual(await adapter.getSessionThread("chat-3"), thread);
+});
+
+test("codex app-server adapter renames the bound thread", async () => {
+  const bus = new TypedEventBus<BridgeEvent>();
+  const client = new FakeAppServerClient();
+  const store = new MemorySessionBindingStore();
+  client.queueResponse("thread/resume", {
+    thread: {
+      cwd: "/workspace",
+      id: "thread-rename",
+      name: "Original Thread",
+      preview: "",
+      status: { type: "idle" }
+    }
+  });
+  client.queueResponse("thread/name/set", { ok: true });
+
+  const adapter = new CodexAppServerAdapter({
+    approvalPolicy: "untrusted",
+    client,
+    clientName: "CodeRelay",
+    eventBus: bus,
+    sessionBindingStore: store,
+    workspaceRoot: "/workspace"
+  });
+
+  await adapter.resumeThread({
+    channel: "discord",
+    sessionId: "chat-rename",
+    threadId: "thread-rename",
+    workspace: "/workspace"
+  });
+
+  const renamed = await adapter.renameThread("chat-rename", "Renamed Thread");
+  assert.equal(renamed?.title, "Renamed Thread");
+  assert.deepEqual(client.requests.at(-1), {
+    method: "thread/name/set",
+    params: {
+      name: "Renamed Thread",
+      threadId: "thread-rename"
+    }
+  });
+  assert.equal(store.bindings[0]?.thread.title, "Renamed Thread");
+});
+
+test("codex app-server adapter persists local thread and project preferences", async () => {
+  const bus = new TypedEventBus<BridgeEvent>();
+  const client = new FakeAppServerClient();
+  const sessionStore = new MemorySessionBindingStore();
+  const preferenceStore = new MemoryThreadPreferenceStore();
+  const listResponse = {
+    data: [
+      {
+        cwd: "/workspace",
+        id: "thread-a",
+        name: "Alpha",
+        preview: "",
+        status: { type: "idle" }
+      },
+      {
+        cwd: "/workspace",
+        id: "thread-b",
+        name: "Beta",
+        preview: "",
+        status: { type: "idle" }
+      }
+    ],
+    nextCursor: null
+  };
+
+  for (let index = 0; index < 6; index += 1) {
+    client.queueResponse("thread/list", listResponse);
+  }
+
+  const adapter = new CodexAppServerAdapter({
+    approvalPolicy: "untrusted",
+    client,
+    clientName: "CodeRelay",
+    eventBus: bus,
+    sessionBindingStore: sessionStore,
+    threadPreferenceStore: preferenceStore,
+    workspaceRoot: "/workspace"
+  });
+
+  const pinnedThread = await adapter.setThreadPinned("/workspace", "thread-b", true);
+  assert.equal(pinnedThread?.pinned, true);
+  assert.deepEqual((await adapter.listThreads("/workspace")).map((thread) => thread.id), [
+    "thread-b",
+    "thread-a"
+  ]);
+
+  const hiddenThread = await adapter.setThreadHidden("/workspace", "thread-b", true);
+  assert.equal(hiddenThread?.hidden, true);
+  assert.deepEqual((await adapter.listThreads("/workspace")).map((thread) => thread.id), ["thread-a"]);
+  assert.deepEqual((await adapter.listHiddenThreads("/workspace")).map((thread) => thread.id), [
+    "thread-b"
+  ]);
+
+  await adapter.setProjectPinned("/workspace", true);
+  assert.deepEqual(preferenceStore.preferences, {
+    projects: [
+      {
+        pinned: true,
+        workspace: "/workspace"
+      }
+    ],
+    threads: [
+      {
+        hidden: true,
+        pinned: false,
+        threadId: "thread-b",
+        workspace: "/workspace"
+      }
+    ]
+  });
+
+  const projects = await adapter.listProjects(5);
+  assert.equal(projects[0]?.workspace, "/workspace");
+  assert.equal(projects[0]?.pinned, true);
 });
 
 test("codex app-server adapter reads recent thread history", async () => {

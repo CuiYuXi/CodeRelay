@@ -1,10 +1,13 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { dirname } from "node:path";
 
 import type {
   ApprovalDecision,
   ApprovalRequest,
   BridgeEvent,
   ChannelKind,
+  PromptAttachment,
   ProjectSummary,
   SessionProgress,
   ThreadHistoryEntry,
@@ -16,6 +19,7 @@ export type {
   ApprovalRequest,
   BridgeEvent,
   ChannelKind,
+  PromptAttachment,
   ProjectSummary,
   SessionProgress,
   ThreadHistoryEntry,
@@ -38,6 +42,7 @@ export type ResumeThreadInput = {
 };
 
 export type SendPromptInput = {
+  attachments?: PromptAttachment[];
   channel: ChannelKind;
   sessionId: string;
   text: string;
@@ -49,11 +54,16 @@ export interface CodexAdapter {
   clearSessionThread(sessionId: string): Promise<void>;
   getApprovalPolicy(): CodexApprovalPolicy;
   getSessionThread(sessionId: string): Promise<ThreadSummary | null>;
+  listHiddenThreads(workspace: string): Promise<ThreadSummary[]>;
   listProjects(limit: number): Promise<ProjectSummary[]>;
   listThreads(workspace: string): Promise<ThreadSummary[]>;
   readThreadHistory(sessionId: string, limit: number): Promise<ThreadHistoryEntry[]>;
+  renameThread(sessionId: string, title: string): Promise<ThreadSummary | null>;
   resumeThread(input: ResumeThreadInput): Promise<ThreadSummary>;
+  setProjectPinned(workspace: string, pinned: boolean): Promise<ProjectSummary>;
   setApprovalPolicy(policy: CodexApprovalPolicy): Promise<void>;
+  setThreadHidden(workspace: string, threadId: string, hidden: boolean): Promise<ThreadSummary | null>;
+  setThreadPinned(workspace: string, threadId: string, pinned: boolean): Promise<ThreadSummary | null>;
   startThread(input: StartThreadInput): Promise<ThreadSummary>;
   sendPrompt(input: SendPromptInput): Promise<void>;
   interruptTurn(sessionId: string): Promise<void>;
@@ -64,23 +74,158 @@ export interface ChannelAdapter {
   start(): Promise<void>;
 }
 
+type PersistedSessionProgress = {
+  progress: {
+    lastAgentOutputAt?: string;
+    lastEventAt?: string;
+    lastEventType?: BridgeEvent["type"];
+    lastUserMessage?: string;
+    lastUserMessageAt?: string;
+    recentAgentOutput: string;
+  };
+  sessionId: string;
+};
+
+export type SessionProgressStore = {
+  load(): PersistedSessionProgress[];
+  save(progressEntries: PersistedSessionProgress[]): void;
+};
+
 type Listener<TEvent> = (event: TEvent) => void | Promise<void>;
 
+type PendingApproval = {
+  request: ApprovalRequest;
+  resolve: (decision: ApprovalDecision) => void;
+};
+
 type SessionProgressState = {
+  lastEventAt?: string;
+  lastEventType?: BridgeEvent["type"];
   lastAgentOutputAt?: string;
-  pendingApprovalIds: Set<string>;
+  lastUserMessage?: string;
+  lastUserMessageAt?: string;
+  pendingApprovals: Map<string, Pick<ApprovalRequest, "createdAt" | "summary">>;
   recentAgentOutput: string;
+  turnStartedAt?: string;
 };
 
 const MAX_PROGRESS_OUTPUT_CHARS = 280;
 
 function truncateProgressText(text: string): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= MAX_PROGRESS_OUTPUT_CHARS) {
-    return trimmed;
+  if (!text.trim()) {
+    return "";
   }
 
-  return `...${trimmed.slice(-(MAX_PROGRESS_OUTPUT_CHARS - 3))}`;
+  if (text.length <= MAX_PROGRESS_OUTPUT_CHARS) {
+    return text;
+  }
+
+  return `...${text.slice(-(MAX_PROGRESS_OUTPUT_CHARS - 3))}`;
+}
+
+function summarizeProgressText(text: string): string {
+  return truncateProgressText(text.replace(/\s+/g, " ").trim());
+}
+
+function formatPromptForProgress(input: SendPromptInput): string {
+  const attachmentSummary = (input.attachments ?? [])
+    .map((attachment) =>
+      attachment.kind === "image" ? `[image: ${attachment.name}]` : `[file: ${attachment.name}]`
+    )
+    .join(" ");
+  const prompt = input.text.trim();
+
+  if (prompt && attachmentSummary) {
+    return `${prompt}\n${attachmentSummary}`;
+  }
+
+  return prompt || attachmentSummary;
+}
+
+function latestPendingApproval(
+  state: SessionProgressState | undefined
+): Pick<ApprovalRequest, "createdAt" | "summary"> | undefined {
+  if (!state || state.pendingApprovals.size === 0) {
+    return undefined;
+  }
+
+  let latest: Pick<ApprovalRequest, "createdAt" | "summary"> | undefined;
+  for (const approval of state.pendingApprovals.values()) {
+    latest = approval;
+  }
+
+  return latest;
+}
+
+function normalizePersistedEventType(
+  value: BridgeEvent["type"] | undefined
+): BridgeEvent["type"] | undefined {
+  if (value === "approval.requested" || value === "turn.started") {
+    return undefined;
+  }
+
+  return value;
+}
+
+function toPersistedSessionProgress(
+  sessionId: string,
+  state: SessionProgressState
+): PersistedSessionProgress {
+  return {
+    progress: {
+      lastAgentOutputAt: state.lastAgentOutputAt,
+      lastEventAt: state.lastEventAt,
+      lastEventType:
+        state.pendingApprovals.size > 0 ? undefined : normalizePersistedEventType(state.lastEventType),
+      lastUserMessage: state.lastUserMessage,
+      lastUserMessageAt: state.lastUserMessageAt,
+      recentAgentOutput: state.recentAgentOutput
+    },
+    sessionId
+  };
+}
+
+export class FileSessionProgressStore implements SessionProgressStore {
+  constructor(private readonly filePath: string) {}
+
+  load(): PersistedSessionProgress[] {
+    if (!existsSync(this.filePath)) {
+      return [];
+    }
+
+    try {
+      const raw = readFileSync(this.filePath, "utf8");
+      const parsed = JSON.parse(raw) as
+        | {
+            sessions?: PersistedSessionProgress[];
+          }
+        | PersistedSessionProgress[];
+      const sessions = Array.isArray(parsed) ? parsed : parsed.sessions;
+      if (!Array.isArray(sessions)) {
+        return [];
+      }
+
+      return sessions.filter((entry) => {
+        return (
+          typeof entry?.sessionId === "string" &&
+          typeof entry?.progress === "object" &&
+          entry.progress !== null &&
+          typeof entry.progress.recentAgentOutput === "string"
+        );
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  save(progressEntries: PersistedSessionProgress[]): void {
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    writeFileSync(
+      this.filePath,
+      `${JSON.stringify({ sessions: progressEntries, version: 1 }, null, 2)}\n`,
+      "utf8"
+    );
+  }
 }
 
 export class TypedEventBus<TEvent> {
@@ -117,7 +262,7 @@ export class SessionRegistry {
 }
 
 export class ApprovalBroker {
-  private readonly pending = new Map<string, (decision: ApprovalDecision) => void>();
+  private readonly pending = new Map<string, PendingApproval>();
 
   constructor(private readonly eventBus: TypedEventBus<BridgeEvent>) {}
 
@@ -131,7 +276,10 @@ export class ApprovalBroker {
       summary
     };
     const decisionPromise = new Promise<ApprovalDecision>((resolve) => {
-      this.pending.set(requestId, resolve);
+      this.pending.set(requestId, {
+        request,
+        resolve
+      });
     });
 
     await this.eventBus.publish({
@@ -143,13 +291,13 @@ export class ApprovalBroker {
   }
 
   async resolve(requestId: string, decision: ApprovalDecision): Promise<void> {
-    const resolver = this.pending.get(requestId);
-    if (!resolver) {
+    const pending = this.pending.get(requestId);
+    if (!pending) {
       return;
     }
 
     this.pending.delete(requestId);
-    resolver(decision);
+    pending.resolve(decision);
 
     await this.eventBus.publish({
       type: "approval.resolved",
@@ -157,10 +305,17 @@ export class ApprovalBroker {
       decision
     });
   }
+
+  listPending(sessionId?: string): ApprovalRequest[] {
+    return Array.from(this.pending.values())
+      .map((pending) => pending.request)
+      .filter((request) => !sessionId || request.sessionId === sessionId);
+  }
 }
 
 export class BridgeRuntime {
   private readonly progressBySession = new Map<string, SessionProgressState>();
+  private readonly progressHydrationBySession = new Map<string, Promise<void>>();
   private readonly sessionIdByApprovalRequestId = new Map<string, string>();
 
   constructor(
@@ -169,9 +324,11 @@ export class BridgeRuntime {
       codexAdapter: CodexAdapter;
       defaultWorkspace: string;
       eventBus: TypedEventBus<BridgeEvent>;
+      progressStore?: SessionProgressStore;
       sessionRegistry: SessionRegistry;
     }
   ) {
+    this.restorePersistedProgress();
     this.deps.eventBus.subscribe((event) => {
       this.updateProgress(event);
     });
@@ -184,7 +341,7 @@ export class BridgeRuntime {
     }
 
     const created: SessionProgressState = {
-      pendingApprovalIds: new Set<string>(),
+      pendingApprovals: new Map<string, Pick<ApprovalRequest, "createdAt" | "summary">>(),
       recentAgentOutput: ""
     };
     this.progressBySession.set(sessionId, created);
@@ -197,53 +354,177 @@ export class BridgeRuntime {
       return;
     }
 
-    for (const requestId of state.pendingApprovalIds) {
+    for (const requestId of state.pendingApprovals.keys()) {
       this.sessionIdByApprovalRequestId.delete(requestId);
     }
 
-    state.pendingApprovalIds.clear();
+    state.pendingApprovals.clear();
+  }
+
+  private persistProgress(): void {
+    if (!this.deps.progressStore) {
+      return;
+    }
+
+    const progressEntries = Array.from(this.progressBySession.entries())
+      .map(([sessionId, state]) => toPersistedSessionProgress(sessionId, state))
+      .sort((left, right) => left.sessionId.localeCompare(right.sessionId));
+    this.deps.progressStore.save(progressEntries);
+  }
+
+  private restorePersistedProgress(): void {
+    if (!this.deps.progressStore) {
+      return;
+    }
+
+    for (const entry of this.deps.progressStore.load()) {
+      this.progressBySession.set(entry.sessionId, {
+        lastAgentOutputAt: entry.progress.lastAgentOutputAt,
+        lastEventAt: entry.progress.lastEventAt,
+        lastEventType: normalizePersistedEventType(entry.progress.lastEventType),
+        lastUserMessage: entry.progress.lastUserMessage,
+        lastUserMessageAt: entry.progress.lastUserMessageAt,
+        pendingApprovals: new Map<string, Pick<ApprovalRequest, "createdAt" | "summary">>(),
+        recentAgentOutput: entry.progress.recentAgentOutput,
+        turnStartedAt: undefined
+      });
+    }
+  }
+
+  private async hydrateProgressFromHistory(sessionId: string): Promise<void> {
+    if (this.progressBySession.has(sessionId)) {
+      return;
+    }
+
+    const existing = this.progressHydrationBySession.get(sessionId);
+    if (existing) {
+      await existing;
+      return;
+    }
+
+    const hydration = (async () => {
+      const thread = await this.deps.codexAdapter.getSessionThread(sessionId);
+      if (!thread) {
+        return;
+      }
+
+      const history = await this.deps.codexAdapter.readThreadHistory(sessionId, 12);
+      if (history.length === 0) {
+        return;
+      }
+
+      const latestUserMessage = [...history].reverse().find((entry) => entry.role === "user");
+      const latestAssistantMessage = [...history]
+        .reverse()
+        .find((entry) => entry.role === "assistant");
+
+      if (!latestUserMessage && !latestAssistantMessage) {
+        return;
+      }
+
+      const state = this.getProgressState(sessionId);
+      if (latestUserMessage) {
+        state.lastUserMessage = summarizeProgressText(latestUserMessage.text);
+      }
+      if (latestAssistantMessage) {
+        state.recentAgentOutput = truncateProgressText(latestAssistantMessage.text);
+      }
+      if (!state.lastEventType) {
+        state.lastEventType = latestAssistantMessage ? "message.agent.done" : "message.user";
+      }
+      this.persistProgress();
+    })().finally(() => {
+      this.progressHydrationBySession.delete(sessionId);
+    });
+
+    this.progressHydrationBySession.set(sessionId, hydration);
+    await hydration;
   }
 
   private updateProgress(event: BridgeEvent): void {
+    const now = new Date().toISOString();
+    let changed = false;
+
     switch (event.type) {
-      case "turn.started":
+      case "message.user": {
+        const state = this.getProgressState(event.sessionId);
+        state.lastEventAt = now;
+        state.lastEventType = event.type;
+        state.lastUserMessage = summarizeProgressText(event.text);
+        state.lastUserMessageAt = now;
+        changed = true;
+        break;
+      }
+      case "turn.started": {
+        const state = this.getProgressState(event.sessionId);
+        state.lastEventAt = now;
+        state.lastEventType = event.type;
+        state.turnStartedAt = now;
+        state.recentAgentOutput = "";
         this.clearPendingApprovals(event.sessionId);
-        return;
+        changed = true;
+        break;
+      }
       case "turn.completed":
-      case "turn.interrupted":
+      case "turn.interrupted": {
+        const state = this.getProgressState(event.sessionId);
+        state.lastEventAt = now;
+        state.lastEventType = event.type;
+        state.turnStartedAt = undefined;
         this.clearPendingApprovals(event.sessionId);
-        return;
+        changed = true;
+        break;
+      }
       case "message.agent.delta": {
         const state = this.getProgressState(event.sessionId);
-        state.lastAgentOutputAt = new Date().toISOString();
+        state.lastAgentOutputAt = now;
+        state.lastEventAt = now;
+        state.lastEventType = event.type;
         state.recentAgentOutput = truncateProgressText(`${state.recentAgentOutput}${event.textDelta}`);
-        return;
+        changed = true;
+        break;
       }
       case "message.agent.done": {
         const state = this.getProgressState(event.sessionId);
-        state.lastAgentOutputAt = new Date().toISOString();
+        state.lastAgentOutputAt = now;
+        state.lastEventAt = now;
+        state.lastEventType = event.type;
         state.recentAgentOutput = truncateProgressText(event.finalText);
-        return;
+        changed = true;
+        break;
       }
       case "approval.requested": {
         const state = this.getProgressState(event.request.sessionId);
-        state.pendingApprovalIds.add(event.request.id);
+        state.lastEventAt = now;
+        state.lastEventType = event.type;
+        state.pendingApprovals.set(event.request.id, {
+          createdAt: event.request.createdAt,
+          summary: summarizeProgressText(event.request.summary)
+        });
         this.sessionIdByApprovalRequestId.set(event.request.id, event.request.sessionId);
-        return;
+        changed = true;
+        break;
       }
       case "approval.resolved": {
         const sessionId = this.sessionIdByApprovalRequestId.get(event.requestId);
         if (!sessionId) {
-          return;
+          break;
         }
 
         this.sessionIdByApprovalRequestId.delete(event.requestId);
-        const state = this.progressBySession.get(sessionId);
-        state?.pendingApprovalIds.delete(event.requestId);
-        return;
+        const state = this.getProgressState(sessionId);
+        state.lastEventAt = now;
+        state.lastEventType = event.type;
+        state.pendingApprovals.delete(event.requestId);
+        changed = true;
+        break;
       }
       default:
-        return;
+        break;
+    }
+
+    if (changed) {
+      this.persistProgress();
     }
   }
 
@@ -269,7 +550,7 @@ export class BridgeRuntime {
       type: "message.user",
       channel: input.channel,
       sessionId: input.sessionId,
-      text: input.text
+      text: formatPromptForProgress(input)
     });
     await this.deps.codexAdapter.sendPrompt(input);
   }
@@ -287,6 +568,11 @@ export class BridgeRuntime {
     return this.deps.codexAdapter.listThreads(workspace);
   }
 
+  async listHiddenThreads(sessionId: string): Promise<ThreadSummary[]> {
+    const workspace = await this.ensureSession(sessionId);
+    return this.deps.codexAdapter.listHiddenThreads(workspace);
+  }
+
   async listProjects(sessionId: string, limit: number): Promise<ProjectSummary[]> {
     const workspace = await this.ensureSession(sessionId);
     const projects = await this.deps.codexAdapter.listProjects(limit);
@@ -297,6 +583,7 @@ export class BridgeRuntime {
     return [
       {
         name: workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace,
+        pinned: false,
         threadCount: 0,
         workspace
       },
@@ -315,11 +602,21 @@ export class BridgeRuntime {
 
   async getProgress(sessionId: string): Promise<SessionProgress> {
     await this.ensureSession(sessionId);
+    await this.hydrateProgressFromHistory(sessionId);
     const state = this.progressBySession.get(sessionId);
+    const latestApproval = latestPendingApproval(state);
     return {
+      lastEventAt: state?.lastEventAt,
+      lastEventType: state?.lastEventType,
       lastAgentOutputAt: state?.lastAgentOutputAt,
+      latestPendingApprovalAt: latestApproval?.createdAt,
+      latestPendingApprovalSummary: latestApproval?.summary,
+      lastUserMessage: state?.lastUserMessage,
+      lastUserMessageAt: state?.lastUserMessageAt,
+      pendingApprovalCount: state?.pendingApprovals.size ?? 0,
       recentAgentOutput: state?.recentAgentOutput ?? "",
-      waitingForApproval: Boolean(state && state.pendingApprovalIds.size > 0)
+      turnStartedAt: state?.turnStartedAt,
+      waitingForApproval: Boolean(state && state.pendingApprovals.size > 0)
     };
   }
 
@@ -334,6 +631,51 @@ export class BridgeRuntime {
   async readThreadHistory(sessionId: string, limit: number): Promise<ThreadHistoryEntry[]> {
     await this.ensureSession(sessionId);
     return this.deps.codexAdapter.readThreadHistory(sessionId, limit);
+  }
+
+  async continueThread(channel: ChannelKind, sessionId: string, prompt: string): Promise<void> {
+    const currentThread = await this.getCurrentThread(sessionId);
+    if (!currentThread) {
+      return;
+    }
+
+    await this.handleIncomingMessage({
+      channel,
+      sessionId,
+      text: prompt
+    });
+  }
+
+  async renameThread(sessionId: string, title: string): Promise<ThreadSummary | null> {
+    await this.ensureSession(sessionId);
+    const currentThread = await this.deps.codexAdapter.getSessionThread(sessionId);
+    if (!currentThread) {
+      return null;
+    }
+
+    return this.deps.codexAdapter.renameThread(sessionId, title);
+  }
+
+  async setThreadHidden(
+    sessionId: string,
+    threadId: string,
+    hidden: boolean
+  ): Promise<ThreadSummary | null> {
+    const workspace = await this.ensureSession(sessionId);
+    return this.deps.codexAdapter.setThreadHidden(workspace, threadId, hidden);
+  }
+
+  async setThreadPinned(
+    sessionId: string,
+    threadId: string,
+    pinned: boolean
+  ): Promise<ThreadSummary | null> {
+    const workspace = await this.ensureSession(sessionId);
+    return this.deps.codexAdapter.setThreadPinned(workspace, threadId, pinned);
+  }
+
+  async setProjectPinned(_sessionId: string, workspace: string, pinned: boolean): Promise<ProjectSummary> {
+    return this.deps.codexAdapter.setProjectPinned(workspace, pinned);
   }
 
   async startThread(channel: ChannelKind, sessionId: string, title?: string): Promise<ThreadSummary> {
@@ -375,5 +717,9 @@ export class BridgeRuntime {
 
   async respondApproval(requestId: string, decision: ApprovalDecision): Promise<void> {
     await this.deps.approvalBroker.resolve(requestId, decision);
+  }
+
+  listApprovals(sessionId: string): ApprovalRequest[] {
+    return this.deps.approvalBroker.listPending(sessionId);
   }
 }

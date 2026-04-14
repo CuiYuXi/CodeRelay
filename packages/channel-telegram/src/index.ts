@@ -3,6 +3,7 @@ import type {
   BridgeEvent,
   ChannelAdapter,
   ChannelKind,
+  SessionProgress,
   ThreadSummary,
   TypedEventBus
 } from "@coderelay/bridge-core";
@@ -55,6 +56,7 @@ type TelegramApi = {
 type BridgeRuntimePort = Pick<
   BridgeRuntime,
   | "getCurrentThread"
+  | "getProgress"
   | "handleIncomingMessage"
   | "interrupt"
   | "listThreads"
@@ -202,11 +204,42 @@ function formatThreadList(threads: ThreadSummary[], currentThreadId?: string, li
   ].join("\n");
 }
 
+function formatProgressTimestamp(timestamp: string | undefined): string {
+  if (!timestamp) {
+    return "No agent output yet.";
+  }
+
+  const parsed = new Date(timestamp);
+  if (Number.isNaN(parsed.valueOf())) {
+    return timestamp;
+  }
+
+  return parsed.toLocaleString("en-US", {
+    hour12: false
+  });
+}
+
+function formatProgress(thread: ThreadSummary | null, progress: SessionProgress): string {
+  return [
+    "Progress:",
+    `Thread status: ${thread?.status ?? "no active thread"}`,
+    `Waiting for approval: ${progress.waitingForApproval ? "yes" : "no"}`,
+    `Pending approvals: ${progress.pendingApprovalCount}`,
+    `Turn started: ${progress.turnStartedAt ? formatProgressTimestamp(progress.turnStartedAt) : "No active turn."}`,
+    `Last event: ${progress.lastEventType ?? "No events tracked yet."}`,
+    `Latest approval: ${progress.latestPendingApprovalSummary ?? "No pending approval tracked yet."}`,
+    `Last user message: ${progress.lastUserMessage || "No user message tracked yet."}`,
+    `Last output: ${formatProgressTimestamp(progress.lastAgentOutputAt)}`,
+    `Recent agent output: ${progress.recentAgentOutput || "No recent agent output yet."}`
+  ].join("\n");
+}
+
 function buildHelpText(): string {
   return [
     "CodeRelay Telegram commands:",
     "/help - show this help",
     "/current - show the thread currently bound to this chat",
+    "/progress - show thread status, recent agent output, and approval state",
     "/threads [limit] - list recent threads in the current workspace",
     "/new [title] - start a new thread for this chat",
     "/resume <id-prefix> - resume an existing thread for this chat",
@@ -443,6 +476,14 @@ export class TelegramChannelAdapter implements ChannelAdapter {
             ? `Current thread:\n${formatThreadSummary(thread)}`
             : "No active thread is bound to this chat yet. Send a message or use /new."
         );
+        return;
+      }
+      case "progress": {
+        const [thread, progress] = await Promise.all([
+          this.deps.runtime.getCurrentThread(chatId),
+          this.deps.runtime.getProgress(chatId)
+        ]);
+        await this.api.sendMessage(chatId, formatProgress(thread, progress));
         return;
       }
       case "threads": {

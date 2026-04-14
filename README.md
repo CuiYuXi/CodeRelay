@@ -102,6 +102,8 @@ npm run dev
 
 - `/coderelay help`
 - `/coderelay ask prompt:hello`
+- `@CodexBot hello` if `DISCORD_MESSAGE_MODE` is enabled
+- `/coderelay-doctor`
 
 ## Discord Setup
 
@@ -113,6 +115,7 @@ In the Discord Developer Portal:
 2. Open the `Bot` section
 3. Add a bot user
 4. Copy or regenerate the bot token
+5. If you want ordinary `@CodexBot ...` or reply-to-bot prompts, enable `MESSAGE CONTENT INTENT`
 
 Use that value as:
 
@@ -178,6 +181,7 @@ DISCORD_ENABLED=true
 DISCORD_BOT_TOKEN=your-bot-token
 DISCORD_GUILD_ID=your-server-id
 DISCORD_ALLOWED_CHANNEL_IDS=your-channel-id
+DISCORD_MESSAGE_MODE=off
 DISCORD_UI_LANGUAGE=en-US
 ```
 
@@ -188,6 +192,9 @@ Notes:
 - on Windows, prefer pointing `CODERELAY_CODEX_COMMAND` to the runnable Codex CLI copy under `%USERPROFILE%\\.codex\\.sandbox-bin\\codex.exe`, for example `C:\\Users\\<you>\\.codex\\.sandbox-bin\\codex.exe`
 - on Windows, avoid `C:\\Program Files\\WindowsApps\\...\\codex.exe` if it fails with `EPERM` or `Access is denied` when CodeRelay tries to spawn `codex app-server`
 - for most local single-user setups, `CODERELAY_CODEX_APPROVAL_POLICY=on-request` is the best balance between safety and fewer interruptions
+- `DISCORD_MESSAGE_MODE=off` keeps Discord in slash-command-only mode
+- `DISCORD_MESSAGE_MODE=mention` allows prompts only when you explicitly mention `@CodexBot`
+- `DISCORD_MESSAGE_MODE=mention-or-reply` also allows prompts when you reply to a bot message in an allowed channel
 - set `DISCORD_UI_LANGUAGE=zh-CN` if you want Discord command descriptions and fixed system replies in Chinese
 - if port `4317` is already in use, choose another value such as `4318`
 
@@ -226,16 +233,30 @@ Recommended checks:
 ## Current Discord Commands
 
 - `/coderelay help`
-- `/coderelay ask prompt:<text>`
+- `/coderelay ask prompt:<text> [attachment]`
+- `@CodexBot <text>` when `DISCORD_MESSAGE_MODE` is enabled
+- `/coderelay continue`
 - `/coderelay current`
 - `/coderelay handoff`
+- `/coderelay health`
+- `/coderelay-doctor`
+- `/coderelay approvals`
+- `/coderelay approve [id]`
+- `/coderelay deny [id]`
+- `/coderelay progress`
 - `/coderelay policy`
 - `/coderelay set-policy policy:<mode>`
 - `/coderelay projects [limit]`
 - `/coderelay recent [limit]`
 - `/coderelay threads [limit]`
 - `/coderelay new [title]`
-- `/coderelay resume id:<thread-id-prefix>`
+- `/coderelay rename title:<text>`
+- `/coderelay resume id:<query>`
+- `/coderelay hide id:<query>`
+- `/coderelay archive id:<query>`
+- `/coderelay unhide id:<query>`
+- `/coderelay pin target:<query>`
+- `/coderelay unpin target:<query>`
 - `/coderelay use-project query:<name-or-path>`
 - `/coderelay interrupt`
 
@@ -256,6 +277,30 @@ The current session-to-thread binding is persisted under `.coderelay/session-bin
 
 Use `/coderelay recent` to view recent user and Codex messages from the current thread directly in Discord.
 
+Use `/coderelay health` to check the Discord channel, current workspace, current thread, message mode, approval policy, pending approvals, and whether Codex thread listing is reachable.
+
+Use `/coderelay-doctor` for a deeper diagnosis view that adds mention/reply intake readiness, current channel permission checks, Codex executable discovery, app-server reachability, default workspace status, bridge-side approval smoothing mode, and the latest pending approval summary.
+
+Use `/coderelay progress` to view the current thread status, active turn start time, last tracked bridge event, latest pending approval summary, last user message, last agent output time, latest tracked agent output snippet, and approval wait state.
+
+Use `/coderelay resume id:<query>` to resume a thread by list index, thread ID or prefix, title keyword, or workspace keyword. Discord also offers autocomplete suggestions while you type the `id` field.
+
+Use `/coderelay hide id:<query>` or `/coderelay archive id:<query>` to remove old threads from `/coderelay threads` and `/coderelay resume` candidates. Use `/coderelay unhide id:<query>` to show a hidden thread again.
+
+Use `/coderelay pin target:<query>` to pin a frequently used thread or project. Use `/coderelay unpin target:<query>` to remove that preference. Thread and project preferences are stored locally under `.coderelay/thread-preferences.json`.
+
+If `DISCORD_MESSAGE_MODE=mention`, CodeRelay also accepts prompts from ordinary channel messages that mention `@CodexBot`. If `DISCORD_MESSAGE_MODE=mention-or-reply`, replying to a bot message in an allowed channel also sends a prompt. Other channel messages are ignored. In these ordinary-message flows, Discord attachments are downloaded into `.coderelay/inbox/...` inside the active workspace before the prompt is forwarded. Images are passed to Codex as local image inputs, while ordinary files are passed as local file paths in the prompt text.
+
+Use `/coderelay continue` after interruptions or long pauses to ask Codex to report the current status and continue the current thread. Use `/coderelay rename title:<text>` to rename the current thread for easier thread lists and resume searches.
+
+Use `/coderelay approvals` to list pending approvals. If a button is no longer convenient, use `/coderelay approve [id]` or `/coderelay deny [id]`. When `id` is omitted, CodeRelay applies the latest pending request for the current Discord session. If you do provide `id`, it can be an approval list index or approval ID prefix.
+
+When `CODERELAY_CODEX_APPROVAL_POLICY=on-request`, the bridge now auto-approves a conservative set of low-risk read-only actions such as common `rg`, `find`, `git status`, `git diff`, `npm test`, and local read permission requests. More sensitive commands, file writes, network access, and broad permission escalations still require approval.
+
+Recent thread progress is now persisted locally under `.coderelay/session-progress.json`, so `/coderelay progress`, `/coderelay health`, and `/coderelay continue` recover more context after a restart. If no cached progress exists yet, CodeRelay falls back to recent thread history to rebuild the latest user/assistant summary.
+
+Long Discord answers are now split into multiple messages instead of being hard-truncated, and CodeRelay tries to keep fenced code blocks valid across chunk boundaries.
+
 Use `/coderelay projects` to list project/workspace paths discovered from recent threads, and `/coderelay use-project` to switch the current Discord session to another project. Switching projects clears the current thread binding for that session so the next `/coderelay ask` starts in the selected workspace.
 
 Use `/coderelay policy` to inspect the current approval mode and `/coderelay set-policy` to reduce or increase approval prompts at runtime. The runtime change applies to future turns, while the env value remains the startup default.
@@ -273,5 +318,3 @@ Repository rules:
 ## License
 
 MIT. See [LICENSE](./LICENSE).
-
-

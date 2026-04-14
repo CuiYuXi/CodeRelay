@@ -3,7 +3,9 @@ export type ChannelKind = "telegram" | "discord" | "feishu" | "web";
 export type ThreadStatus = "idle" | "running" | "awaiting_approval" | "completed" | "failed";
 
 export type ThreadSummary = {
+  hidden?: boolean;
   id: string;
+  pinned?: boolean;
   workspace: string;
   title: string;
   status: ThreadStatus;
@@ -11,6 +13,7 @@ export type ThreadSummary = {
 
 export type ProjectSummary = {
   name: string;
+  pinned?: boolean;
   threadCount: number;
   workspace: string;
 };
@@ -21,9 +24,24 @@ export type ThreadHistoryEntry = {
   text: string;
 };
 
+export type PromptAttachment = {
+  contentType?: string;
+  kind: "file" | "image";
+  name: string;
+  url: string;
+};
+
 export type SessionProgress = {
+  lastEventAt?: string;
+  lastEventType?: BridgeEvent["type"];
   lastAgentOutputAt?: string;
+  latestPendingApprovalAt?: string;
+  latestPendingApprovalSummary?: string;
+  lastUserMessage?: string;
+  lastUserMessageAt?: string;
+  pendingApprovalCount: number;
   recentAgentOutput: string;
+  turnStartedAt?: string;
   waitingForApproval: boolean;
 };
 

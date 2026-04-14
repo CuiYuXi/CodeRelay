@@ -53,6 +53,13 @@ test("telegram adapter forwards inbound messages and control actions", async () 
       async getCurrentThread(): Promise<null> {
         return null;
       },
+      async getProgress() {
+        return {
+          pendingApprovalCount: 0,
+          recentAgentOutput: "",
+          waitingForApproval: false
+        };
+      },
       async interrupt(sessionId: string): Promise<void> {
         interrupts.push(sessionId);
       },
@@ -135,6 +142,13 @@ test("telegram adapter sends approval prompts and final responses", async () => 
       async getCurrentThread(): Promise<null> {
         return null;
       },
+      async getProgress() {
+        return {
+          pendingApprovalCount: 0,
+          recentAgentOutput: "",
+          waitingForApproval: false
+        };
+      },
       async interrupt(): Promise<void> {
         return;
       },
@@ -216,6 +230,13 @@ test("telegram adapter supports thread management commands", async () => {
         }
 
         return null;
+      },
+      async getProgress() {
+        return {
+          pendingApprovalCount: 1,
+          recentAgentOutput: "Working on it",
+          waitingForApproval: true
+        };
       },
       async handleIncomingMessage(): Promise<void> {
         return;
@@ -304,6 +325,69 @@ test("telegram adapter supports thread management commands", async () => {
   assert.equal(api.sentMessages[2]?.text.includes("Resumed thread."), true);
 });
 
+test("telegram adapter supports progress command", async () => {
+  const bus = new TypedEventBus<BridgeEvent>();
+  const api = new FakeTelegramApi();
+
+  const adapter = new TelegramChannelAdapter({
+    allowedChatIds: [],
+    api,
+    enablePolling: false,
+    eventBus: bus,
+    runtime: {
+      async getCurrentThread() {
+        return {
+          id: "019d-progress-thread",
+          status: "awaiting_approval" as const,
+          title: "Progress Thread",
+          workspace: "/workspace"
+        };
+      },
+      async getProgress() {
+        return {
+          lastAgentOutputAt: "2026-04-10T08:00:00.000Z",
+          pendingApprovalCount: 1,
+          recentAgentOutput: "Waiting for your approval.",
+          waitingForApproval: true
+        };
+      },
+      async handleIncomingMessage(): Promise<void> {
+        return;
+      },
+      async interrupt(): Promise<void> {
+        return;
+      },
+      async listThreads(): Promise<[]> {
+        return [];
+      },
+      async respondApproval(): Promise<void> {
+        return;
+      },
+      async resumeThread(): Promise<never> {
+        throw new Error("not implemented");
+      },
+      async startThread(): Promise<never> {
+        throw new Error("not implemented");
+      }
+    }
+  });
+
+  await adapter.start();
+  await adapter.processUpdate({
+    message: {
+      chat: { id: 1005 },
+      message_id: 40,
+      text: "/progress"
+    },
+    update_id: 1
+  });
+
+  assert.equal(api.sentMessages[0]?.text.includes("Progress:"), true);
+  assert.equal(api.sentMessages[0]?.text.includes("Thread status: awaiting_approval"), true);
+  assert.equal(api.sentMessages[0]?.text.includes("Waiting for approval: yes"), true);
+  assert.equal(api.sentMessages[0]?.text.includes("Recent agent output: Waiting for your approval."), true);
+});
+
 test("telegram adapter blocks thread switching while current thread is active", async () => {
   const bus = new TypedEventBus<BridgeEvent>();
   const api = new FakeTelegramApi();
@@ -320,6 +404,13 @@ test("telegram adapter blocks thread switching while current thread is active", 
           status: "running" as const,
           title: "Busy Thread",
           workspace: "/workspace"
+        };
+      },
+      async getProgress() {
+        return {
+          pendingApprovalCount: 0,
+          recentAgentOutput: "",
+          waitingForApproval: false
         };
       },
       async handleIncomingMessage(): Promise<void> {
