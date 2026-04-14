@@ -29,6 +29,7 @@ import type {
   ProjectSummary,
   SessionBindingInfo,
   SessionProgress,
+  SessionThreadReachability,
   ThreadHistoryEntry,
   ThreadSummary,
   TypedEventBus
@@ -48,6 +49,7 @@ type BridgeRuntimePort = Pick<
   | "getCurrentWorkspace"
   | "getProgress"
   | "getSessionBindingInfo"
+  | "getSessionThreadReachability"
   | "handleIncomingMessage"
   | "interrupt"
   | "listApprovals"
@@ -134,9 +136,14 @@ type DiscordCopy = {
   doctorBindingLabel: string;
   doctorBindingRestoredAtLabel: string;
   doctorBindingSourceLabel: string;
+  doctorBindingReachabilityLabel: string;
   doctorBindingUpdatedLabel: string;
   doctorCodexExecutableLabel: string;
   doctorHeader: string;
+  doctorReachabilityMissing: string;
+  doctorReachabilityNone: string;
+  doctorReachabilityOk: string;
+  doctorReachabilityUnavailable: string;
   doctorNoBinding: string;
   doctorRestoredBinding: string;
   doctorResumedBinding: string;
@@ -307,11 +314,16 @@ const EN_US_COPY: DiscordCopy = {
   doctorAppServerLabel: "App-server",
   doctorApprovalSmoothingLabel: "Approval smoothing",
   doctorBindingLabel: "Session binding",
+  doctorBindingReachabilityLabel: "Binding reachability",
   doctorBindingRestoredAtLabel: "Last restored",
   doctorBindingSourceLabel: "Restore source",
   doctorBindingUpdatedLabel: "Last bound",
   doctorCodexExecutableLabel: "Codex executable",
   doctorHeader: "CodeRelay doctor:",
+  doctorReachabilityMissing: "missing",
+  doctorReachabilityNone: "none",
+  doctorReachabilityOk: "ok",
+  doctorReachabilityUnavailable: "unavailable",
   doctorNoBinding: "none",
   doctorRestoredBinding: "restored",
   doctorResumedBinding: "resumed",
@@ -513,11 +525,16 @@ const ZH_CN_COPY: DiscordCopy = {
   doctorAppServerLabel: "App-server",
   doctorApprovalSmoothingLabel: "审批降噪",
   doctorBindingLabel: "当前会话绑定",
+  doctorBindingReachabilityLabel: "当前绑定可达性",
   doctorBindingRestoredAtLabel: "最后恢复时间",
   doctorBindingSourceLabel: "恢复来源",
   doctorBindingUpdatedLabel: "最近绑定更新",
   doctorCodexExecutableLabel: "Codex 可执行文件",
   doctorHeader: "CodeRelay 深度诊断：",
+  doctorReachabilityMissing: "缺失",
+  doctorReachabilityNone: "无绑定",
+  doctorReachabilityOk: "正常",
+  doctorReachabilityUnavailable: "暂不可检查",
   doctorNoBinding: "未绑定",
   doctorRestoredBinding: "已从本地恢复",
   doctorResumedBinding: "通过恢复线程绑定",
@@ -1429,6 +1446,7 @@ type DiscordDoctorSummary = DiscordHealthSummary & {
   appServerStatus?: string;
   approvalSmoothing?: string;
   bindingInfo?: SessionBindingInfo | null;
+  bindingReachability?: SessionThreadReachability;
   codexExecutable?: string;
   messageIntakeStatus: string;
   permissionsSummary: string;
@@ -1472,8 +1490,15 @@ export function buildDiscordDoctorText(
   const copy = getDiscordCopy(language);
   const healthText = buildDiscordHealthText(doctor, language);
   const bindingUpdate = formatDiscordBindingUpdate(doctor.bindingInfo, language);
+  const bindingReachability = formatDiscordBindingReachability(
+    doctor.bindingReachability,
+    language
+  );
   const bindingDetails = [
     `${copy.doctorBindingLabel}: ${formatDiscordBindingState(doctor.bindingInfo, language)}`,
+    bindingReachability
+      ? `${copy.doctorBindingReachabilityLabel}: ${bindingReachability}`
+      : null,
     doctor.bindingInfo?.lastRestoredFrom
       ? `${copy.doctorBindingSourceLabel}: ${doctor.bindingInfo.lastRestoredFrom}`
       : null,
@@ -1565,6 +1590,31 @@ function formatDiscordBindingUpdate(
   }
 
   return action ?? timestamp ?? null;
+}
+
+function formatDiscordBindingReachability(
+  reachability: SessionThreadReachability | undefined,
+  language: DiscordUiLanguage = "en-US"
+): string | null {
+  if (!reachability) {
+    return null;
+  }
+
+  const copy = getDiscordCopy(language);
+  const statusLabel =
+    reachability.status === "ok"
+      ? copy.doctorReachabilityOk
+      : reachability.status === "missing"
+        ? copy.doctorReachabilityMissing
+        : reachability.status === "unavailable"
+          ? copy.doctorReachabilityUnavailable
+          : copy.doctorReachabilityNone;
+
+  if (!reachability.message || reachability.message === "ok") {
+    return statusLabel;
+  }
+
+  return `${statusLabel} (${reachability.message})`;
 }
 
 export function formatDiscordApprovalList(
@@ -2687,6 +2737,7 @@ export class DiscordChannelAdapter implements ChannelAdapter {
 
     let currentThread: ThreadSummary | null = null;
     let bindingInfo: SessionBindingInfo | null | undefined;
+    let bindingReachability: SessionThreadReachability | undefined;
     let progress: SessionProgress | undefined;
     let threadCount: number | undefined;
     let threadListError: string | undefined;
@@ -2694,17 +2745,20 @@ export class DiscordChannelAdapter implements ChannelAdapter {
     let workspaceError: string | undefined;
 
     if (channelAllowed) {
-      const [workspaceResult, threadResult, bindingResult, progressResult, threadsResult] =
+      const [workspaceResult, threadResult, bindingResult, reachabilityResult, progressResult, threadsResult] =
         await Promise.allSettled([
         this.deps.runtime.getCurrentWorkspace(sessionId),
         this.deps.runtime.getCurrentThread(sessionId),
         this.deps.runtime.getSessionBindingInfo(sessionId),
+        this.deps.runtime.getSessionThreadReachability(sessionId),
         this.deps.runtime.getProgress(sessionId),
         this.deps.runtime.listThreads(sessionId)
       ]);
 
       currentThread = threadResult.status === "fulfilled" ? threadResult.value : null;
       bindingInfo = bindingResult.status === "fulfilled" ? bindingResult.value : undefined;
+      bindingReachability =
+        reachabilityResult.status === "fulfilled" ? reachabilityResult.value : undefined;
       progress = progressResult.status === "fulfilled" ? progressResult.value : undefined;
       threadCount = threadsResult.status === "fulfilled" ? threadsResult.value.length : undefined;
       threadListError =
@@ -2731,6 +2785,7 @@ export class DiscordChannelAdapter implements ChannelAdapter {
           appServerStatus: doctorChecks?.appServerStatus,
           approvalSmoothing: doctorChecks?.approvalSmoothing,
           bindingInfo,
+          bindingReachability,
           codexExecutable: doctorChecks?.codexExecutable,
           messageIntakeStatus:
             this.messageMode === "off"

@@ -73,6 +73,9 @@ test("bridge runtime forwards approval responses to the broker", async () => {
       async getSessionBindingInfo(): Promise<null> {
         return null;
       },
+      async getSessionThreadReachability() {
+        return { message: "no active thread bound to this session", status: "none" as const };
+      },
       getApprovalPolicy() {
         return "untrusted";
       },
@@ -157,6 +160,9 @@ test("bridge runtime tracks session progress", async () => {
       },
       async getSessionBindingInfo(): Promise<null> {
         return null;
+      },
+      async getSessionThreadReachability() {
+        return { message: "ok", status: "ok" as const };
       },
       getApprovalPolicy() {
         return "untrusted";
@@ -278,6 +284,9 @@ test("bridge runtime includes attachment summaries in tracked user progress", as
       async getSessionBindingInfo(): Promise<null> {
         return null;
       },
+      async getSessionThreadReachability() {
+        return { message: "no active thread bound to this session", status: "none" as const };
+      },
       getApprovalPolicy() {
         return "on-request";
       },
@@ -372,6 +381,9 @@ test("bridge runtime persists stable progress across restarts", async () => {
       async getSessionBindingInfo(): Promise<null> {
         return null;
       },
+      async getSessionThreadReachability() {
+        return { message: "ok", status: "ok" as const };
+      },
       getApprovalPolicy() {
         return "on-request";
       },
@@ -451,6 +463,9 @@ test("bridge runtime persists stable progress across restarts", async () => {
       async getSessionBindingInfo(): Promise<null> {
         return null;
       },
+      async getSessionThreadReachability() {
+        return { message: "ok", status: "ok" as const };
+      },
       getApprovalPolicy() {
         return "on-request";
       },
@@ -527,6 +542,10 @@ test("bridge runtime delegates thread management to the codex adapter", async ()
       async getSessionBindingInfo(sessionId: string) {
         calls.push(`binding:${sessionId}`);
         return null;
+      },
+      async getSessionThreadReachability(sessionId: string) {
+        calls.push(`reachability:${sessionId}`);
+        return { message: "ok", status: "ok" as const };
       },
       getApprovalPolicy() {
         calls.push("policy:get");
@@ -654,6 +673,7 @@ test("bridge runtime delegates thread management to the codex adapter", async ()
   await runtime.listProjects("chat-3", 5);
   await runtime.getCurrentThread("chat-3");
   await runtime.getSessionBindingInfo("chat-3");
+  await runtime.getSessionThreadReachability("chat-3");
   assert.equal(await runtime.getCurrentWorkspace("chat-3"), "/tmp/workspace");
   assert.equal(runtime.getApprovalPolicy(), "untrusted");
   await runtime.setApprovalPolicy("on-request");
@@ -673,6 +693,7 @@ test("bridge runtime delegates thread management to the codex adapter", async ()
     "projects:5",
     "current:chat-3",
     "binding:chat-3",
+    "reachability:chat-3",
     "policy:get",
     "policy:set:on-request",
     "history:chat-3:3",

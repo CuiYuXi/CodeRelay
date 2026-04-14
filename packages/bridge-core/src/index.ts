@@ -58,10 +58,17 @@ export type SessionBindingInfo = {
   lastRestoredFrom?: string;
 };
 
+export type SessionThreadReachability = {
+  checkedAt?: string;
+  message: string;
+  status: "missing" | "none" | "ok" | "unavailable";
+};
+
 export interface CodexAdapter {
   clearSessionThread(sessionId: string): Promise<void>;
   getApprovalPolicy(): CodexApprovalPolicy;
   getSessionBindingInfo(sessionId: string): Promise<SessionBindingInfo | null>;
+  getSessionThreadReachability(sessionId: string): Promise<SessionThreadReachability>;
   getSessionThread(sessionId: string): Promise<ThreadSummary | null>;
   listHiddenThreads(workspace: string): Promise<ThreadSummary[]>;
   listProjects(limit: number): Promise<ProjectSummary[]>;
@@ -612,6 +619,11 @@ export class BridgeRuntime {
   async getSessionBindingInfo(sessionId: string): Promise<SessionBindingInfo | null> {
     await this.ensureSession(sessionId);
     return this.deps.codexAdapter.getSessionBindingInfo(sessionId);
+  }
+
+  async getSessionThreadReachability(sessionId: string): Promise<SessionThreadReachability> {
+    await this.ensureSession(sessionId);
+    return this.deps.codexAdapter.getSessionThreadReachability(sessionId);
   }
 
   async getProgress(sessionId: string): Promise<SessionProgress> {

@@ -15,6 +15,7 @@ import type {
   ResumeThreadInput,
   SendPromptInput,
   SessionBindingInfo,
+  SessionThreadReachability,
   StartThreadInput,
   ThreadHistoryEntry,
   ThreadSummary,
@@ -813,6 +814,44 @@ function buildRestoredSessionBindingInfo(
   };
 }
 
+function isMissingThreadError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  const message = error.message.toLowerCase();
+  return (
+    message.includes("thread not found") ||
+    message.includes("unknown thread") ||
+    message.includes("no thread")
+  );
+}
+
+function describeMissingSessionThread(session: SessionState): string {
+  const threadId = session.thread.id;
+  if (session.bindingInfo.currentSource === "restored") {
+    return [
+      `restored session binding points to a Codex thread that is not available on this machine: ${threadId}`,
+      "This usually means the thread was created on another computer, or local Codex thread data changed.",
+      "Use /coderelay resume to switch to an existing local thread, or reopen the same thread from Codex on this machine."
+    ].join(" ");
+  }
+
+  return `current Codex thread is no longer available: ${threadId}`;
+}
+
+function summarizeMissingSessionThread(session: SessionState): string {
+  return session.bindingInfo.currentSource === "restored"
+    ? "restored binding points to a thread that is not available on this machine"
+    : "current thread is not available on this machine";
+}
+
+function summarizeReachabilityError(error: unknown): string {
+  return error instanceof Error && error.message.trim().length > 0
+    ? error.message.trim()
+    : String(error);
+}
+
 function summarizeUserInput(input: AppServerUserInput): string {
   switch (input.type) {
     case "text":
@@ -1201,6 +1240,20 @@ export class MockCodexAdapter implements CodexAdapter {
     return this.sessionBindingInfo.get(sessionId) ?? null;
   }
 
+  async getSessionThreadReachability(sessionId: string): Promise<SessionThreadReachability> {
+    return this.sessionThreads.has(sessionId)
+      ? {
+          checkedAt: new Date().toISOString(),
+          message: "ok",
+          status: "ok"
+        }
+      : {
+          checkedAt: new Date().toISOString(),
+          message: "no active thread bound to this session",
+          status: "none"
+        };
+  }
+
   async clearSessionThread(sessionId: string): Promise<void> {
     this.sessionBindingInfo.delete(sessionId);
     this.sessionThreads.delete(sessionId);
@@ -1498,6 +1551,43 @@ export class CodexAppServerAdapter implements CodexAdapter {
     return this.sessions.get(sessionId)?.bindingInfo ?? null;
   }
 
+  async getSessionThreadReachability(sessionId: string): Promise<SessionThreadReachability> {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return {
+        checkedAt: new Date().toISOString(),
+        message: "no active thread bound to this session",
+        status: "none"
+      };
+    }
+
+    try {
+      await this.client.request<AppServerThreadReadResponse>("thread/read", {
+        includeTurns: true,
+        threadId: session.thread.id
+      });
+      return {
+        checkedAt: new Date().toISOString(),
+        message: "ok",
+        status: "ok"
+      };
+    } catch (error) {
+      if (isMissingThreadError(error)) {
+        return {
+          checkedAt: new Date().toISOString(),
+          message: summarizeMissingSessionThread(session),
+          status: "missing"
+        };
+      }
+
+      return {
+        checkedAt: new Date().toISOString(),
+        message: summarizeReachabilityError(error),
+        status: "unavailable"
+      };
+    }
+  }
+
   getRestoredSessionBindingSummary(): {
     count: number;
     restoredAt?: string;
@@ -1614,10 +1704,19 @@ export class CodexAppServerAdapter implements CodexAdapter {
       return [];
     }
 
-    const response = await this.client.request<AppServerThreadReadResponse>("thread/read", {
-      includeTurns: true,
-      threadId: session.thread.id
-    });
+    let response: AppServerThreadReadResponse;
+    try {
+      response = await this.client.request<AppServerThreadReadResponse>("thread/read", {
+        includeTurns: true,
+        threadId: session.thread.id
+      });
+    } catch (error) {
+      if (isMissingThreadError(error)) {
+        throw new Error(describeMissingSessionThread(session));
+      }
+
+      throw error;
+    }
 
     return flattenThreadHistory(response.thread.turns).slice(-Math.max(limit, 1));
   }
@@ -1676,10 +1775,18 @@ export class CodexAppServerAdapter implements CodexAdapter {
       return null;
     }
 
-    await this.client.request("thread/name/set", {
-      name: title,
-      threadId: session.thread.id
-    });
+    try {
+      await this.client.request("thread/name/set", {
+        name: title,
+        threadId: session.thread.id
+      });
+    } catch (error) {
+      if (isMissingThreadError(error)) {
+        throw new Error(describeMissingSessionThread(session));
+      }
+
+      throw error;
+    }
 
     session.thread = {
       ...session.thread,
@@ -1751,16 +1858,30 @@ export class CodexAppServerAdapter implements CodexAdapter {
           threadId: session.thread.id
         });
         return;
-      } catch {
+      } catch (error) {
         session.activeTurnId = undefined;
+        if (isMissingThreadError(error)) {
+          throw new Error(describeMissingSessionThread(session));
+        }
+
+        throw error;
       }
     }
 
-    const response = await this.client.request<AppServerTurnStartResponse>("turn/start", {
-      approvalPolicy: this.approvalPolicy,
-      input: userInput,
-      threadId: session.thread.id
-    });
+    let response: AppServerTurnStartResponse;
+    try {
+      response = await this.client.request<AppServerTurnStartResponse>("turn/start", {
+        approvalPolicy: this.approvalPolicy,
+        input: userInput,
+        threadId: session.thread.id
+      });
+    } catch (error) {
+      if (isMissingThreadError(error)) {
+        throw new Error(describeMissingSessionThread(session));
+      }
+
+      throw error;
+    }
     session.activeTurnId = response.turn.id;
   }
 
@@ -1770,10 +1891,18 @@ export class CodexAppServerAdapter implements CodexAdapter {
       return;
     }
 
-    await this.client.request("turn/interrupt", {
-      threadId: session.thread.id,
-      turnId: session.activeTurnId
-    });
+    try {
+      await this.client.request("turn/interrupt", {
+        threadId: session.thread.id,
+        turnId: session.activeTurnId
+      });
+    } catch (error) {
+      if (isMissingThreadError(error)) {
+        throw new Error(describeMissingSessionThread(session));
+      }
+
+      throw error;
+    }
     session.activeTurnId = undefined;
     session.thread = {
       ...session.thread,

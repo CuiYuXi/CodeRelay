@@ -38,9 +38,13 @@ class FakeAppServerClient {
       throw new Error(`No queued response for ${method}`);
     }
 
-    const next = queued.shift() as TResult;
+    const next = queued.shift();
     this.responses.set(method, queued);
-    return next;
+    if (next instanceof Error) {
+      throw next;
+    }
+
+    return next as TResult;
   }
 
   setNotificationHandler(handler: (notification: { method: string; params?: unknown }) => Promise<void>): void {
@@ -771,6 +775,47 @@ test("codex app-server adapter restores persisted session bindings on startup", 
   assert.equal(typeof bindingInfo?.lastRestoredAt, "string");
 });
 
+test("codex app-server adapter reports thread reachability for restored bindings", async () => {
+  const bus = new TypedEventBus<BridgeEvent>();
+  const store = new MemorySessionBindingStore();
+  const client = new FakeAppServerClient();
+  store.bindings = [
+    {
+      binding: {
+        updatedAt: "2026-04-14T12:00:00.000Z",
+        updatedBy: "resumed"
+      },
+      channel: "discord",
+      sessionId: "chat-reachability",
+      thread: {
+        id: "thread-reachability",
+        status: "idle",
+        title: "Reachability Thread",
+        workspace: "/workspace"
+      }
+    }
+  ];
+
+  client.queueResponse("thread/read", new Error("thread not found: thread-reachability"));
+
+  const adapter = new CodexAppServerAdapter({
+    approvalPolicy: "untrusted",
+    client,
+    clientName: "CodeRelay",
+    eventBus: bus,
+    sessionBindingStore: store,
+    workspaceRoot: "/workspace"
+  });
+
+  const reachability = await adapter.getSessionThreadReachability("chat-reachability");
+  assert.equal(reachability.status, "missing");
+  assert.equal(
+    reachability.message,
+    "restored binding points to a thread that is not available on this machine"
+  );
+  assert.equal(typeof reachability.checkedAt, "string");
+});
+
 test("codex app-server adapter normalizes persisted active thread status on startup", async () => {
   const bus = new TypedEventBus<BridgeEvent>();
   const store = new MemorySessionBindingStore();
@@ -803,6 +848,64 @@ test("codex app-server adapter normalizes persisted active thread status on star
     workspace: "/workspace"
   });
   assert.equal(store.bindings[0]?.thread.status, "idle");
+});
+
+test("codex app-server adapter surfaces a clear error for missing restored threads", async () => {
+  const bus = new TypedEventBus<BridgeEvent>();
+  const client = new FakeAppServerClient();
+  const store = new MemorySessionBindingStore();
+  store.bindings = [
+    {
+      binding: {
+        updatedAt: "2026-04-14T12:00:00.000Z",
+        updatedBy: "resumed"
+      },
+      channel: "discord",
+      sessionId: "chat-missing-thread",
+      thread: {
+        id: "thread-missing",
+        status: "idle",
+        title: "Recovered Thread",
+        workspace: "/workspace"
+      }
+    }
+  ];
+
+  client.queueResponse("turn/start", new Error("thread not found: thread-missing"));
+
+  const adapter = new CodexAppServerAdapter({
+    approvalPolicy: "on-request",
+    client,
+    clientName: "CodeRelay",
+    eventBus: bus,
+    sessionBindingStore: store,
+    workspaceRoot: "/workspace"
+  });
+
+  await assert.rejects(
+    adapter.sendPrompt({
+      channel: "discord",
+      sessionId: "chat-missing-thread",
+      text: "Hello after restart"
+    }),
+    /restored session binding points to a Codex thread that is not available on this machine: thread-missing/i
+  );
+
+  assert.deepEqual(client.requests.map((request) => request.method), ["turn/start"]);
+  assert.deepEqual(await adapter.getSessionThread("chat-missing-thread"), {
+    id: "thread-missing",
+    status: "idle",
+    title: "Recovered Thread",
+    workspace: "/workspace"
+  });
+  const bindingInfo = await adapter.getSessionBindingInfo("chat-missing-thread");
+  assert.deepEqual(bindingInfo, {
+    currentSource: "restored",
+    lastBoundAt: store.bindings[0]?.binding?.updatedAt,
+    lastBoundBy: "resumed",
+    lastRestoredAt: bindingInfo?.lastRestoredAt,
+    lastRestoredFrom: ".coderelay/session-bindings.json"
+  });
 });
 
 test("codex app-server adapter uses the updated approval policy for future turns", async () => {

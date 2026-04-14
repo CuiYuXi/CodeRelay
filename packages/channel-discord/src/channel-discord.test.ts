@@ -311,6 +311,11 @@ test("discord helper functions format doctor summaries", () => {
       lastRestoredAt: "2026-04-14T07:46:00.000Z",
       lastRestoredFrom: ".coderelay/session-bindings.json"
     },
+    bindingReachability: {
+      message:
+        "restored session binding points to a Codex thread that is not available on this machine",
+      status: "missing"
+    },
     channelAllowed: true,
     codexExecutable: "ok (/Applications/Codex.app/Contents/Resources/codex)",
     codexCommand: "/Applications/Codex.app/Contents/Resources/codex",
@@ -341,6 +346,7 @@ test("discord helper functions format doctor summaries", () => {
   assert.equal(doctor.includes("Codex executable: ok"), true);
   assert.equal(doctor.includes("App-server: ok (reachable)"), true);
   assert.equal(doctor.includes("Session binding: restored"), true);
+  assert.equal(doctor.includes("Binding reachability: missing ("), true);
   assert.equal(doctor.includes("Restore source: .coderelay/session-bindings.json"), true);
   assert.equal(doctor.includes("Last restored:"), true);
   assert.equal(doctor.includes("Last bound: resumed @"), true);

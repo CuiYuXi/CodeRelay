@@ -287,13 +287,13 @@ CodeRelay 不会为每一条 Discord 消息都创建一个新线程。
   - 使用 `/coderelay new`
   - 使用 `/coderelay resume` 切换到另一条线程
 
-当前 session 到 thread 的绑定会持久化到工作区下的 `.coderelay/session-bindings.json`，因此同一个 Discord session 在服务重启后仍然可以继续使用原来的线程。启动日志现在也会显示从这个文件中恢复了多少条 session 绑定。
+当前 session 到 thread 的绑定会持久化到工作区下的 `.coderelay/session-bindings.json`，因此同一个 Discord session 在服务重启后仍然可以继续使用原来的线程。启动日志现在也会显示从这个文件中恢复了多少条 session 绑定。如果恢复出来的绑定指向了当前本地 Codex app-server 已经不存在的 thread，CodeRelay 现在会明确提示这个状态不一致，而不会静默创建替代线程。
 
 你还可以通过 `/coderelay recent` 直接在 Discord 里查看当前线程最近的用户消息和 Codex 回复。
 
 使用 `/coderelay health` 可以检查 Discord 频道、当前工作区、当前线程、消息模式、审批策略、待审批数，以及 Codex 线程列表是否可达。
 
-使用 `/coderelay-doctor` 可以查看更深入的诊断信息，包括普通消息接入是否就绪、当前频道权限检查、Codex 可执行文件发现结果、app-server 连通性、默认工作区状态、bridge 侧审批降噪模式、当前 session 绑定状态、恢复来源、最后恢复时间，以及最新一条待审批摘要。
+使用 `/coderelay-doctor` 可以查看更深入的诊断信息，包括普通消息接入是否就绪、当前频道权限检查、Codex 可执行文件发现结果、app-server 连通性、默认工作区状态、bridge 侧审批降噪模式、当前 session 绑定状态、当前机器上的绑定可达性、恢复来源、最后恢复时间，以及最新一条待审批摘要。
 
 使用 `/coderelay progress` 可以查看当前线程状态、当前 turn 开始时间、最近 bridge 事件、最新待审批摘要、最近用户消息、最近一次 agent 输出时间、最近一段 agent 输出，以及当前是否正在等待审批。
 

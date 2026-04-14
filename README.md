@@ -274,13 +274,13 @@ The current behavior is:
   - `/coderelay new` is used
   - `/coderelay resume` is used to switch to another thread
 
-The current session-to-thread binding is persisted under `.coderelay/session-bindings.json` in the configured workspace, so the same Discord session can continue on the same thread after a server restart. Startup logs now report how many bindings were restored from that file.
+The current session-to-thread binding is persisted under `.coderelay/session-bindings.json` in the configured workspace, so the same Discord session can continue on the same thread after a server restart. Startup logs now report how many bindings were restored from that file. If a restored binding points to a thread that no longer exists in the local Codex app-server, CodeRelay now reports that mismatch explicitly instead of silently creating a replacement thread.
 
 Use `/coderelay recent` to view recent user and Codex messages from the current thread directly in Discord.
 
 Use `/coderelay health` to check the Discord channel, current workspace, current thread, message mode, approval policy, pending approvals, and whether Codex thread listing is reachable.
 
-Use `/coderelay-doctor` for a deeper diagnosis view that adds mention/reply intake readiness, current channel permission checks, Codex executable discovery, app-server reachability, default workspace status, bridge-side approval smoothing mode, the current session binding state, restore source, last restore time, and the latest pending approval summary.
+Use `/coderelay-doctor` for a deeper diagnosis view that adds mention/reply intake readiness, current channel permission checks, Codex executable discovery, app-server reachability, default workspace status, bridge-side approval smoothing mode, the current session binding state, binding reachability on this machine, restore source, last restore time, and the latest pending approval summary.
 
 Use `/coderelay progress` to view the current thread status, active turn start time, last tracked bridge event, latest pending approval summary, last user message, last agent output time, latest tracked agent output snippet, and approval wait state.
 
