@@ -19,6 +19,11 @@ import type { ServerConfig } from "./config.js";
 export type BootstrapResult = {
   runtime: BridgeRuntime;
   channels: ChannelAdapter[];
+  startupInfo: {
+    restoredSessionBindings: number;
+    restoredSessionBindingsAt?: string;
+    restoredSessionBindingsSource?: string;
+  };
 };
 
 function resolveCommandPath(command: string | undefined): string | undefined {
@@ -83,6 +88,14 @@ export async function bootstrap(config: ServerConfig): Promise<BootstrapResult> 
           workspaceRoot: config.defaultWorkspace
         })
       : new MockCodexAdapter(eventBus);
+  const restoredSessionBindings =
+    config.codexMode === "app-server" && codexAdapter instanceof CodexAppServerAdapter
+      ? codexAdapter.getRestoredSessionBindingSummary()
+      : {
+          count: 0,
+          restoredAt: undefined,
+          restoredFrom: undefined
+        };
 
   const runtime = new BridgeRuntime({
     approvalBroker,
@@ -163,5 +176,13 @@ export async function bootstrap(config: ServerConfig): Promise<BootstrapResult> 
     await channel.start();
   }
 
-  return { channels, runtime };
+  return {
+    channels,
+    runtime,
+    startupInfo: {
+      restoredSessionBindings: restoredSessionBindings.count,
+      restoredSessionBindingsAt: restoredSessionBindings.restoredAt,
+      restoredSessionBindingsSource: restoredSessionBindings.restoredFrom
+    }
+  };
 }

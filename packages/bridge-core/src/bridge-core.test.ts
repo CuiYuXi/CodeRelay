@@ -70,6 +70,9 @@ test("bridge runtime forwards approval responses to the broker", async () => {
       async getSessionThread(): Promise<null> {
         return null;
       },
+      async getSessionBindingInfo(): Promise<null> {
+        return null;
+      },
       getApprovalPolicy() {
         return "untrusted";
       },
@@ -151,6 +154,9 @@ test("bridge runtime tracks session progress", async () => {
           title: "Progress",
           workspace: "/tmp/workspace"
         };
+      },
+      async getSessionBindingInfo(): Promise<null> {
+        return null;
       },
       getApprovalPolicy() {
         return "untrusted";
@@ -269,6 +275,9 @@ test("bridge runtime includes attachment summaries in tracked user progress", as
       async getSessionThread() {
         return null;
       },
+      async getSessionBindingInfo(): Promise<null> {
+        return null;
+      },
       getApprovalPolicy() {
         return "on-request";
       },
@@ -360,6 +369,9 @@ test("bridge runtime persists stable progress across restarts", async () => {
           workspace: "/tmp/workspace"
         };
       },
+      async getSessionBindingInfo(): Promise<null> {
+        return null;
+      },
       getApprovalPolicy() {
         return "on-request";
       },
@@ -436,6 +448,9 @@ test("bridge runtime persists stable progress across restarts", async () => {
           workspace: "/tmp/workspace"
         };
       },
+      async getSessionBindingInfo(): Promise<null> {
+        return null;
+      },
       getApprovalPolicy() {
         return "on-request";
       },
@@ -508,6 +523,10 @@ test("bridge runtime delegates thread management to the codex adapter", async ()
           title: "Current",
           workspace: "/tmp/workspace"
         };
+      },
+      async getSessionBindingInfo(sessionId: string) {
+        calls.push(`binding:${sessionId}`);
+        return null;
       },
       getApprovalPolicy() {
         calls.push("policy:get");
@@ -634,6 +653,7 @@ test("bridge runtime delegates thread management to the codex adapter", async ()
   await runtime.listHiddenThreads("chat-3");
   await runtime.listProjects("chat-3", 5);
   await runtime.getCurrentThread("chat-3");
+  await runtime.getSessionBindingInfo("chat-3");
   assert.equal(await runtime.getCurrentWorkspace("chat-3"), "/tmp/workspace");
   assert.equal(runtime.getApprovalPolicy(), "untrusted");
   await runtime.setApprovalPolicy("on-request");
@@ -652,6 +672,7 @@ test("bridge runtime delegates thread management to the codex adapter", async ()
     "hidden:/tmp/workspace",
     "projects:5",
     "current:chat-3",
+    "binding:chat-3",
     "policy:get",
     "policy:set:on-request",
     "history:chat-3:3",

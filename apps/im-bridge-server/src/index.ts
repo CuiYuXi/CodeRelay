@@ -54,12 +54,17 @@ async function main(): Promise<void> {
   }
 
   try {
-    const { channels } = await bootstrap(config);
+    const { channels, startupInfo } = await bootstrap(config);
     channelKinds = channels.map((channel) => channel.kind);
     console.log(`[CodeRelay] IM bridge server ready on http://127.0.0.1:${config.port}`);
     console.log(`[CodeRelay] Enabled channels: ${channelKinds.join(", ") || "none"}`);
     console.log(`[CodeRelay] Codex mode: ${config.codexMode}`);
     console.log(`[CodeRelay] Approval policy: ${config.codexApprovalPolicy}`);
+    if (startupInfo.restoredSessionBindingsSource) {
+      console.log(
+        `[CodeRelay] Restored ${startupInfo.restoredSessionBindings} session binding${startupInfo.restoredSessionBindings === 1 ? "" : "s"} from ${startupInfo.restoredSessionBindingsSource}`
+      );
+    }
   } catch (error) {
     server.close();
     throw error;

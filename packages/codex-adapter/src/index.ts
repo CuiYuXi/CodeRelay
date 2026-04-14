@@ -14,6 +14,7 @@ import type {
   ProjectSummary,
   ResumeThreadInput,
   SendPromptInput,
+  SessionBindingInfo,
   StartThreadInput,
   ThreadHistoryEntry,
   ThreadSummary,
@@ -200,6 +201,7 @@ type PermissionsApprovalRequest = {
 
 type SessionState = {
   activeTurnId?: string;
+  bindingInfo: SessionBindingInfo;
   channel: ChannelKind;
   sessionId: string;
   thread: ThreadSummary;
@@ -228,6 +230,11 @@ type MaterializedAttachment = PromptAttachment & {
   localPath?: string;
 };
 
+type PersistedSessionBindingMetadata = {
+  updatedAt?: string;
+  updatedBy?: "started" | "resumed";
+};
+
 type AttachmentMaterializer = {
   materialize(
     workspace: string,
@@ -237,12 +244,14 @@ type AttachmentMaterializer = {
 };
 
 type PersistedSessionBinding = {
+  binding?: PersistedSessionBindingMetadata;
   channel: ChannelKind;
   sessionId: string;
   thread: ThreadSummary;
 };
 
 type SessionBindingStore = {
+  describeSource(): string;
   load(): PersistedSessionBinding[];
   save(bindings: PersistedSessionBinding[]): void;
 };
@@ -269,8 +278,52 @@ type ThreadPreferenceStore = {
   save(preferences: PersistedPreferences): void;
 };
 
+function isPersistedSessionBindingMetadata(
+  value: unknown
+): value is PersistedSessionBindingMetadata {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+
+  const metadata = value as PersistedSessionBindingMetadata;
+  return (
+    (metadata.updatedAt === undefined || typeof metadata.updatedAt === "string") &&
+    (metadata.updatedBy === undefined ||
+      metadata.updatedBy === "started" ||
+      metadata.updatedBy === "resumed")
+  );
+}
+
+function isPersistedSessionBinding(value: unknown): value is PersistedSessionBinding {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+
+  const binding = value as PersistedSessionBinding;
+  return (
+    typeof binding.sessionId === "string" &&
+    typeof binding.channel === "string" &&
+    typeof binding.thread?.id === "string" &&
+    typeof binding.thread.workspace === "string" &&
+    typeof binding.thread.title === "string" &&
+    typeof binding.thread.status === "string" &&
+    (binding.binding === undefined || isPersistedSessionBindingMetadata(binding.binding))
+  );
+}
+
+function describeSessionBindingStorePath(filePath: string): string {
+  const normalized = filePath.split(sep).join("/");
+  const marker = "/.coderelay/";
+  const markerIndex = normalized.lastIndexOf(marker);
+  return markerIndex >= 0 ? normalized.slice(markerIndex + 1) : normalized;
+}
+
 class FileSessionBindingStore implements SessionBindingStore {
   constructor(private readonly filePath: string) {}
+
+  describeSource(): string {
+    return describeSessionBindingStorePath(this.filePath);
+  }
 
   load(): PersistedSessionBinding[] {
     if (!existsSync(this.filePath)) {
@@ -285,16 +338,7 @@ class FileSessionBindingStore implements SessionBindingStore {
         return [];
       }
 
-      return sessions.filter((binding) => {
-        return (
-          typeof binding?.sessionId === "string" &&
-          typeof binding?.channel === "string" &&
-          typeof binding?.thread?.id === "string" &&
-          typeof binding.thread.workspace === "string" &&
-          typeof binding.thread.title === "string" &&
-          typeof binding.thread.status === "string"
-        );
-      });
+      return sessions.filter((binding) => isPersistedSessionBinding(binding));
     } catch {
       return [];
     }
@@ -744,6 +788,31 @@ function normalizeRestoredThreadSummary(thread: ThreadSummary): ThreadSummary {
   return thread;
 }
 
+function buildLiveSessionBindingInfo(
+  source: "started" | "resumed",
+  timestamp = new Date().toISOString()
+): SessionBindingInfo {
+  return {
+    currentSource: source,
+    lastBoundAt: timestamp,
+    lastBoundBy: source
+  };
+}
+
+function buildRestoredSessionBindingInfo(
+  binding: PersistedSessionBinding,
+  restoredAt: string,
+  restoredFrom: string
+): SessionBindingInfo {
+  return {
+    currentSource: "restored",
+    lastBoundAt: binding.binding?.updatedAt,
+    lastBoundBy: binding.binding?.updatedBy,
+    lastRestoredAt: restoredAt,
+    lastRestoredFrom: restoredFrom
+  };
+}
+
 function summarizeUserInput(input: AppServerUserInput): string {
   switch (input.type) {
     case "text":
@@ -1108,6 +1177,7 @@ function buildAppServerUserInput(
 
 export class MockCodexAdapter implements CodexAdapter {
   private readonly projectPreferences: ProjectPreferenceMap = new Map();
+  private readonly sessionBindingInfo = new Map<string, SessionBindingInfo>();
   private readonly sessionThreads = new Map<string, ThreadSummary>();
   private readonly threadPreferences: ThreadPreferenceMap = new Map();
   private readonly threadHistoryBySession = new Map<string, ThreadHistoryEntry[]>();
@@ -1127,7 +1197,12 @@ export class MockCodexAdapter implements CodexAdapter {
     return this.sessionThreads.get(sessionId) ?? null;
   }
 
+  async getSessionBindingInfo(sessionId: string): Promise<SessionBindingInfo | null> {
+    return this.sessionBindingInfo.get(sessionId) ?? null;
+  }
+
   async clearSessionThread(sessionId: string): Promise<void> {
+    this.sessionBindingInfo.delete(sessionId);
     this.sessionThreads.delete(sessionId);
     this.threadHistoryBySession.delete(sessionId);
   }
@@ -1203,6 +1278,7 @@ export class MockCodexAdapter implements CodexAdapter {
 
     if (input.sessionId) {
       this.sessionThreads.set(input.sessionId, thread);
+      this.sessionBindingInfo.set(input.sessionId, buildLiveSessionBindingInfo("started"));
     }
 
     return thread;
@@ -1217,6 +1293,7 @@ export class MockCodexAdapter implements CodexAdapter {
     };
 
     this.sessionThreads.set(input.sessionId, thread);
+    this.sessionBindingInfo.set(input.sessionId, buildLiveSessionBindingInfo("resumed"));
     return thread;
   }
 
@@ -1306,6 +1383,7 @@ export class MockCodexAdapter implements CodexAdapter {
         status: "running"
       };
       this.sessionThreads.set(input.sessionId, thread);
+      this.sessionBindingInfo.set(input.sessionId, buildLiveSessionBindingInfo("started"));
     } else {
       this.sessionThreads.set(input.sessionId, {
         ...existingThread,
@@ -1367,6 +1445,13 @@ export class CodexAppServerAdapter implements CodexAdapter {
   private readonly attachmentMaterializer: AttachmentMaterializer;
   private readonly client: AppServerClient;
   private readonly projectPreferences: ProjectPreferenceMap = new Map();
+  private restoredSessionBindings:
+    | {
+        count: number;
+        restoredAt?: string;
+        restoredFrom: string;
+      }
+    | undefined;
   private readonly sessions = new Map<string, SessionState>();
   private readonly sessionIdByThreadId = new Map<string, string>();
   private readonly sessionBindingStore: SessionBindingStore;
@@ -1407,6 +1492,23 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
   async setApprovalPolicy(policy: CodexApprovalPolicy): Promise<void> {
     this.approvalPolicy = policy;
+  }
+
+  async getSessionBindingInfo(sessionId: string): Promise<SessionBindingInfo | null> {
+    return this.sessions.get(sessionId)?.bindingInfo ?? null;
+  }
+
+  getRestoredSessionBindingSummary(): {
+    count: number;
+    restoredAt?: string;
+    restoredFrom: string;
+  } {
+    return (
+      this.restoredSessionBindings ?? {
+        count: 0,
+        restoredFrom: this.sessionBindingStore.describeSource()
+      }
+    );
   }
 
   async getHealthSnapshot(): Promise<{
@@ -1539,7 +1641,12 @@ export class CodexAppServerAdapter implements CodexAdapter {
     const boundSummary = input.title ? { ...summary, title: input.title } : summary;
 
     if (input.sessionId && input.channel) {
-      this.bindSessionToThread(input.sessionId, input.channel, boundSummary);
+      this.bindSessionToThread(
+        input.sessionId,
+        input.channel,
+        boundSummary,
+        buildLiveSessionBindingInfo("started")
+      );
     }
 
     return boundSummary;
@@ -1554,7 +1661,12 @@ export class CodexAppServerAdapter implements CodexAdapter {
     });
 
     const summary = mapThreadSummary(response.thread);
-    this.bindSessionToThread(input.sessionId, input.channel, summary);
+    this.bindSessionToThread(
+      input.sessionId,
+      input.channel,
+      summary,
+      buildLiveSessionBindingInfo("resumed")
+    );
     return summary;
   }
 
@@ -1684,7 +1796,12 @@ export class CodexAppServerAdapter implements CodexAdapter {
       persistExtendedHistory: false
     });
 
-    return this.bindSessionToThread(input.sessionId, input.channel, mapThreadSummary(response.thread));
+    return this.bindSessionToThread(
+      input.sessionId,
+      input.channel,
+      mapThreadSummary(response.thread),
+      buildLiveSessionBindingInfo("started")
+    );
   }
 
   private findSessionByThreadId(threadId: string): SessionState | undefined {
@@ -1696,6 +1813,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     sessionId: string,
     channel: ChannelKind,
     thread: ThreadSummary,
+    bindingInfo: SessionBindingInfo,
     persist = true
   ): SessionState {
     const previous = this.sessions.get(sessionId);
@@ -1705,6 +1823,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
     const session: SessionState = {
       activeTurnId: undefined,
+      bindingInfo,
       channel,
       sessionId,
       thread
@@ -1721,6 +1840,13 @@ export class CodexAppServerAdapter implements CodexAdapter {
   private persistSessionBindings(): void {
     this.sessionBindingStore.save(
       Array.from(this.sessions.values()).map((session) => ({
+        binding:
+          session.bindingInfo.lastBoundAt || session.bindingInfo.lastBoundBy
+            ? {
+                updatedAt: session.bindingInfo.lastBoundAt,
+                updatedBy: session.bindingInfo.lastBoundBy
+              }
+            : undefined,
         channel: session.channel,
         sessionId: session.sessionId,
         thread: session.thread
@@ -1796,20 +1922,33 @@ export class CodexAppServerAdapter implements CodexAdapter {
   }
 
   private restorePersistedSessions(): void {
-    let restoredAny = false;
-    for (const binding of this.sessionBindingStore.load()) {
+    const persistedBindings = this.sessionBindingStore.load();
+    if (persistedBindings.length === 0) {
+      this.restoredSessionBindings = {
+        count: 0,
+        restoredFrom: this.sessionBindingStore.describeSource()
+      };
+      return;
+    }
+
+    const restoredAt = new Date().toISOString();
+    const restoredFrom = this.sessionBindingStore.describeSource();
+    for (const binding of persistedBindings) {
       this.bindSessionToThread(
         binding.sessionId,
         binding.channel,
         normalizeRestoredThreadSummary(binding.thread),
+        buildRestoredSessionBindingInfo(binding, restoredAt, restoredFrom),
         false
       );
-      restoredAny = true;
     }
 
-    if (restoredAny) {
-      this.persistSessionBindings();
-    }
+    this.restoredSessionBindings = {
+      count: persistedBindings.length,
+      restoredAt,
+      restoredFrom
+    };
+    this.persistSessionBindings();
   }
 
   private async handleNotification(notification: AppServerNotification): Promise<void> {

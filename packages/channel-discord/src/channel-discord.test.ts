@@ -304,6 +304,13 @@ test("discord helper functions format doctor summaries", () => {
   const doctor = buildDiscordDoctorText({
     appServerStatus: "ok (reachable)",
     approvalSmoothing: "safe read-only commands and local read permissions are auto-approved",
+    bindingInfo: {
+      currentSource: "restored",
+      lastBoundAt: "2026-04-14T07:45:00.000Z",
+      lastBoundBy: "resumed",
+      lastRestoredAt: "2026-04-14T07:46:00.000Z",
+      lastRestoredFrom: ".coderelay/session-bindings.json"
+    },
     channelAllowed: true,
     codexExecutable: "ok (/Applications/Codex.app/Contents/Resources/codex)",
     codexCommand: "/Applications/Codex.app/Contents/Resources/codex",
@@ -333,6 +340,10 @@ test("discord helper functions format doctor summaries", () => {
   assert.equal(doctor.includes("CodeRelay doctor:"), true);
   assert.equal(doctor.includes("Codex executable: ok"), true);
   assert.equal(doctor.includes("App-server: ok (reachable)"), true);
+  assert.equal(doctor.includes("Session binding: restored"), true);
+  assert.equal(doctor.includes("Restore source: .coderelay/session-bindings.json"), true);
+  assert.equal(doctor.includes("Last restored:"), true);
+  assert.equal(doctor.includes("Last bound: resumed @"), true);
   assert.equal(doctor.includes("Approval smoothing: safe read-only commands"), true);
   assert.equal(doctor.includes("Mention/reply intake: ready"), true);
   assert.equal(doctor.includes("Channel permissions: view=yes send=yes history=yes attach=yes embed=yes"), true);

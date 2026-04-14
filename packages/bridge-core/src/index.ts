@@ -50,9 +50,18 @@ export type SendPromptInput = {
 
 export type CodexApprovalPolicy = "untrusted" | "on-request" | "never";
 
+export type SessionBindingInfo = {
+  currentSource: "started" | "resumed" | "restored";
+  lastBoundAt?: string;
+  lastBoundBy?: "started" | "resumed";
+  lastRestoredAt?: string;
+  lastRestoredFrom?: string;
+};
+
 export interface CodexAdapter {
   clearSessionThread(sessionId: string): Promise<void>;
   getApprovalPolicy(): CodexApprovalPolicy;
+  getSessionBindingInfo(sessionId: string): Promise<SessionBindingInfo | null>;
   getSessionThread(sessionId: string): Promise<ThreadSummary | null>;
   listHiddenThreads(workspace: string): Promise<ThreadSummary[]>;
   listProjects(limit: number): Promise<ProjectSummary[]>;
@@ -598,6 +607,11 @@ export class BridgeRuntime {
 
   async getCurrentWorkspace(sessionId: string): Promise<string> {
     return this.ensureSession(sessionId);
+  }
+
+  async getSessionBindingInfo(sessionId: string): Promise<SessionBindingInfo | null> {
+    await this.ensureSession(sessionId);
+    return this.deps.codexAdapter.getSessionBindingInfo(sessionId);
   }
 
   async getProgress(sessionId: string): Promise<SessionProgress> {

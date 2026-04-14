@@ -211,6 +211,7 @@ On a healthy startup, you should see logs indicating:
 - the IM bridge server is ready
 - Discord is enabled
 - Codex mode is `app-server`
+- persisted session bindings were restored, if any were found
 - the bot logged in successfully
 - slash commands were registered for your guild
 
@@ -273,13 +274,13 @@ The current behavior is:
   - `/coderelay new` is used
   - `/coderelay resume` is used to switch to another thread
 
-The current session-to-thread binding is persisted under `.coderelay/session-bindings.json` in the configured workspace, so the same Discord session can continue on the same thread after a server restart.
+The current session-to-thread binding is persisted under `.coderelay/session-bindings.json` in the configured workspace, so the same Discord session can continue on the same thread after a server restart. Startup logs now report how many bindings were restored from that file.
 
 Use `/coderelay recent` to view recent user and Codex messages from the current thread directly in Discord.
 
 Use `/coderelay health` to check the Discord channel, current workspace, current thread, message mode, approval policy, pending approvals, and whether Codex thread listing is reachable.
 
-Use `/coderelay-doctor` for a deeper diagnosis view that adds mention/reply intake readiness, current channel permission checks, Codex executable discovery, app-server reachability, default workspace status, bridge-side approval smoothing mode, and the latest pending approval summary.
+Use `/coderelay-doctor` for a deeper diagnosis view that adds mention/reply intake readiness, current channel permission checks, Codex executable discovery, app-server reachability, default workspace status, bridge-side approval smoothing mode, the current session binding state, restore source, last restore time, and the latest pending approval summary.
 
 Use `/coderelay progress` to view the current thread status, active turn start time, last tracked bridge event, latest pending approval summary, last user message, last agent output time, latest tracked agent output snippet, and approval wait state.
 

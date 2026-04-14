@@ -60,6 +60,10 @@ class FakeAppServerClient {
 
 class MemorySessionBindingStore {
   bindings: Array<{
+    binding?: {
+      updatedAt?: string;
+      updatedBy?: "started" | "resumed";
+    };
     channel: "discord" | "feishu" | "telegram" | "web";
     sessionId: string;
     thread: {
@@ -70,6 +74,10 @@ class MemorySessionBindingStore {
     };
   }> = [];
 
+  describeSource() {
+    return ".coderelay/session-bindings.json";
+  }
+
   load() {
     return this.bindings;
   }
@@ -77,6 +85,7 @@ class MemorySessionBindingStore {
   save(bindings: typeof this.bindings): void {
     this.bindings = bindings.map((binding) => ({
       ...binding,
+      binding: binding.binding ? { ...binding.binding } : undefined,
       thread: {
         ...binding.thread
       }
@@ -500,6 +509,11 @@ test("codex app-server adapter binds resumed threads to the session", async () =
 
   assert.equal(thread.title, "Resumed Thread");
   assert.deepEqual(await adapter.getSessionThread("chat-3"), thread);
+  assert.deepEqual(await adapter.getSessionBindingInfo("chat-3"), {
+    currentSource: "resumed",
+    lastBoundAt: store.bindings[0]?.binding?.updatedAt,
+    lastBoundBy: "resumed"
+  });
 });
 
 test("codex app-server adapter renames the bound thread", async () => {
@@ -745,6 +759,16 @@ test("codex app-server adapter restores persisted session bindings on startup", 
     title: "Persisted Thread",
     workspace: "/workspace"
   });
+  assert.equal(secondAdapter.getRestoredSessionBindingSummary().count, 1);
+  assert.equal(
+    secondAdapter.getRestoredSessionBindingSummary().restoredFrom,
+    ".coderelay/session-bindings.json"
+  );
+  const bindingInfo = await secondAdapter.getSessionBindingInfo("chat-5");
+  assert.equal(bindingInfo?.currentSource, "restored");
+  assert.equal(bindingInfo?.lastBoundBy, "resumed");
+  assert.equal(bindingInfo?.lastRestoredFrom, ".coderelay/session-bindings.json");
+  assert.equal(typeof bindingInfo?.lastRestoredAt, "string");
 });
 
 test("codex app-server adapter normalizes persisted active thread status on startup", async () => {

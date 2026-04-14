@@ -27,6 +27,7 @@ import type {
   CodexApprovalPolicy,
   PromptAttachment,
   ProjectSummary,
+  SessionBindingInfo,
   SessionProgress,
   ThreadHistoryEntry,
   ThreadSummary,
@@ -46,6 +47,7 @@ type BridgeRuntimePort = Pick<
   | "getApprovalPolicy"
   | "getCurrentWorkspace"
   | "getProgress"
+  | "getSessionBindingInfo"
   | "handleIncomingMessage"
   | "interrupt"
   | "listApprovals"
@@ -129,8 +131,16 @@ type DiscordCopy = {
   doctorDescription: string;
   doctorAppServerLabel: string;
   doctorApprovalSmoothingLabel: string;
+  doctorBindingLabel: string;
+  doctorBindingRestoredAtLabel: string;
+  doctorBindingSourceLabel: string;
+  doctorBindingUpdatedLabel: string;
   doctorCodexExecutableLabel: string;
   doctorHeader: string;
+  doctorNoBinding: string;
+  doctorRestoredBinding: string;
+  doctorResumedBinding: string;
+  doctorStartedBinding: string;
   doctorLatestApprovalLabel: string;
   doctorMessageIntakeLabel: string;
   doctorMessageIntakeNeedsPermissions: string;
@@ -296,8 +306,16 @@ const EN_US_COPY: DiscordCopy = {
   doctorDescription: "Run a deeper Discord and bridge diagnostics check",
   doctorAppServerLabel: "App-server",
   doctorApprovalSmoothingLabel: "Approval smoothing",
+  doctorBindingLabel: "Session binding",
+  doctorBindingRestoredAtLabel: "Last restored",
+  doctorBindingSourceLabel: "Restore source",
+  doctorBindingUpdatedLabel: "Last bound",
   doctorCodexExecutableLabel: "Codex executable",
   doctorHeader: "CodeRelay doctor:",
+  doctorNoBinding: "none",
+  doctorRestoredBinding: "restored",
+  doctorResumedBinding: "resumed",
+  doctorStartedBinding: "started",
   doctorLatestApprovalLabel: "Latest pending approval",
   doctorMessageIntakeLabel: "Mention/reply intake",
   doctorMessageIntakeNeedsPermissions: "needs permissions",
@@ -494,8 +512,16 @@ const ZH_CN_COPY: DiscordCopy = {
   doctorDescription: "做一次更深入的 Discord 和 bridge 诊断",
   doctorAppServerLabel: "App-server",
   doctorApprovalSmoothingLabel: "审批降噪",
+  doctorBindingLabel: "当前会话绑定",
+  doctorBindingRestoredAtLabel: "最后恢复时间",
+  doctorBindingSourceLabel: "恢复来源",
+  doctorBindingUpdatedLabel: "最近绑定更新",
   doctorCodexExecutableLabel: "Codex 可执行文件",
   doctorHeader: "CodeRelay 深度诊断：",
+  doctorNoBinding: "未绑定",
+  doctorRestoredBinding: "已从本地恢复",
+  doctorResumedBinding: "通过恢复线程绑定",
+  doctorStartedBinding: "通过新建线程绑定",
   doctorLatestApprovalLabel: "最新待审批",
   doctorMessageIntakeLabel: "普通消息接入",
   doctorMessageIntakeNeedsPermissions: "权限不足",
@@ -1402,6 +1428,7 @@ type DiscordHealthSummary = {
 type DiscordDoctorSummary = DiscordHealthSummary & {
   appServerStatus?: string;
   approvalSmoothing?: string;
+  bindingInfo?: SessionBindingInfo | null;
   codexExecutable?: string;
   messageIntakeStatus: string;
   permissionsSummary: string;
@@ -1444,9 +1471,22 @@ export function buildDiscordDoctorText(
 ): string {
   const copy = getDiscordCopy(language);
   const healthText = buildDiscordHealthText(doctor, language);
+  const bindingUpdate = formatDiscordBindingUpdate(doctor.bindingInfo, language);
+  const bindingDetails = [
+    `${copy.doctorBindingLabel}: ${formatDiscordBindingState(doctor.bindingInfo, language)}`,
+    doctor.bindingInfo?.lastRestoredFrom
+      ? `${copy.doctorBindingSourceLabel}: ${doctor.bindingInfo.lastRestoredFrom}`
+      : null,
+    doctor.bindingInfo?.lastRestoredAt
+      ? `${copy.doctorBindingRestoredAtLabel}: ${formatDiscordApprovalTimestamp(doctor.bindingInfo.lastRestoredAt, language)}`
+      : null,
+    bindingUpdate ? `${copy.doctorBindingUpdatedLabel}: ${bindingUpdate}` : null
+  ].filter((line): line is string => Boolean(line));
+
   return [
     copy.doctorHeader,
     ...healthText.split("\n").slice(1),
+    ...bindingDetails,
     `${copy.doctorCodexExecutableLabel}: ${doctor.codexExecutable ?? copy.healthUnavailable("unknown")}`,
     `${copy.doctorAppServerLabel}: ${doctor.appServerStatus ?? copy.healthUnavailable("unknown")}`,
     `${copy.doctorWorkspaceStatusLabel}: ${doctor.workspaceStatus ?? copy.healthUnavailable("unknown")}`,
@@ -1479,6 +1519,52 @@ function formatDiscordApprovalTimestamp(
   return parsed.toLocaleString(language, {
     hour12: false
   });
+}
+
+function formatDiscordBindingState(
+  bindingInfo: SessionBindingInfo | null | undefined,
+  language: DiscordUiLanguage = "en-US"
+): string {
+  const copy = getDiscordCopy(language);
+  if (!bindingInfo) {
+    return copy.doctorNoBinding;
+  }
+
+  switch (bindingInfo.currentSource) {
+    case "restored":
+      return copy.doctorRestoredBinding;
+    case "resumed":
+      return copy.doctorResumedBinding;
+    case "started":
+    default:
+      return copy.doctorStartedBinding;
+  }
+}
+
+function formatDiscordBindingUpdate(
+  bindingInfo: SessionBindingInfo | null | undefined,
+  language: DiscordUiLanguage = "en-US"
+): string | null {
+  if (!bindingInfo?.lastBoundAt && !bindingInfo?.lastBoundBy) {
+    return null;
+  }
+
+  const copy = getDiscordCopy(language);
+  const action =
+    bindingInfo.lastBoundBy === "resumed"
+      ? copy.doctorResumedBinding
+      : bindingInfo.lastBoundBy === "started"
+        ? copy.doctorStartedBinding
+        : undefined;
+  const timestamp = bindingInfo.lastBoundAt
+    ? formatDiscordApprovalTimestamp(bindingInfo.lastBoundAt, language)
+    : undefined;
+
+  if (action && timestamp) {
+    return `${action} @ ${timestamp}`;
+  }
+
+  return action ?? timestamp ?? null;
 }
 
 export function formatDiscordApprovalList(
@@ -2600,6 +2686,7 @@ export class DiscordChannelAdapter implements ChannelAdapter {
     const doctorChecks = this.deps.doctorChecks ? await this.deps.doctorChecks() : undefined;
 
     let currentThread: ThreadSummary | null = null;
+    let bindingInfo: SessionBindingInfo | null | undefined;
     let progress: SessionProgress | undefined;
     let threadCount: number | undefined;
     let threadListError: string | undefined;
@@ -2607,14 +2694,17 @@ export class DiscordChannelAdapter implements ChannelAdapter {
     let workspaceError: string | undefined;
 
     if (channelAllowed) {
-      const [workspaceResult, threadResult, progressResult, threadsResult] = await Promise.allSettled([
+      const [workspaceResult, threadResult, bindingResult, progressResult, threadsResult] =
+        await Promise.allSettled([
         this.deps.runtime.getCurrentWorkspace(sessionId),
         this.deps.runtime.getCurrentThread(sessionId),
+        this.deps.runtime.getSessionBindingInfo(sessionId),
         this.deps.runtime.getProgress(sessionId),
         this.deps.runtime.listThreads(sessionId)
       ]);
 
       currentThread = threadResult.status === "fulfilled" ? threadResult.value : null;
+      bindingInfo = bindingResult.status === "fulfilled" ? bindingResult.value : undefined;
       progress = progressResult.status === "fulfilled" ? progressResult.value : undefined;
       threadCount = threadsResult.status === "fulfilled" ? threadsResult.value.length : undefined;
       threadListError =
@@ -2640,6 +2730,7 @@ export class DiscordChannelAdapter implements ChannelAdapter {
           currentThread,
           appServerStatus: doctorChecks?.appServerStatus,
           approvalSmoothing: doctorChecks?.approvalSmoothing,
+          bindingInfo,
           codexExecutable: doctorChecks?.codexExecutable,
           messageIntakeStatus:
             this.messageMode === "off"
